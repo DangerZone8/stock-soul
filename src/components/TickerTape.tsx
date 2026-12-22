@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useCryptoStream } from "@/hooks/useCryptoStream";
 
 const SYMBOLS = ["AAPL", "TSLA", "NVDA", "SPY", "AMZN", "MSFT", "GOOGL", "META", "BTC-USD", "ETH-USD", "QQQ", "AMD"];
 
@@ -11,6 +12,7 @@ interface TickerQuote {
 }
 
 export function TickerTape() {
+  const cryptoPrices = useCryptoStream();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [quotes, setQuotes] = useState<Record<string, TickerQuote>>({});
 
@@ -57,7 +59,7 @@ export function TickerTape() {
       <div ref={scrollRef} className="flex whitespace-nowrap gap-8">
         {[...SYMBOLS, ...SYMBOLS].map((symbol, index) => {
           const quote = quotes[symbol];
-          const price = quote?.regularMarketPrice;
+          const price = cryptoPrices[symbol] ?? quote?.regularMarketPrice;
           const previous = quote?.previousClose;
           const change = price != null && previous ? (price / previous - 1) * 100 : null;
           const label = symbol.replace(/-USD$/, "");
