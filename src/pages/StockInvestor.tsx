@@ -13,9 +13,10 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { FriendsTab, ProfileTab, UserDialog } from "@/components/SocialPanel";
 import { DreamGirlChat } from "@/components/DreamGirlChat";
+import { MarketSearch } from "@/components/MarketSearch";
+import { fetchMarketQuotes } from "@/lib/market";
 import { UserCircle } from "lucide-react";
 
-const SUPABASE_PROJECT_ID = import.meta.env.VITE_SUPABASE_PROJECT_ID;
 const REFRESH_MS = 1000;
 
 const POPULAR = [
@@ -60,19 +61,18 @@ interface LeaderRow { rank: number; user_id: string; username: string; coins: nu
 
 const StockInvestor = () => {
   const { user, profile, refreshProfile } = useAuth();
-  const [query, setQuery] = useState("");
   const [activeTicker, setActiveTicker] = useState("NVDA");
   const [quote, setQuote] = useState<Quote | null>(null);
   const [holdings, setHoldings] = useState<Holding[]>([]);
   const [livePrices, setLivePrices] = useState<Record<string, { price: number; currency: string }>>({});
   const [qty, setQty] = useState("1");
   const [busy, setBusy] = useState(false);
-  const [searching, setSearching] = useState(false);
   const [flash, setFlash] = useState<{ kind: "profit" | "loss"; text: string } | null>(null);
   const [leaderKind, setLeaderKind] = useState<"coins" | "profit">("coins");
   const [leaderboard, setLeaderboard] = useState<LeaderRow[]>([]);
   const [refCode, setRefCode] = useState("");
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const quoteRequestRef = useRef<AbortController | null>(null);
   const [openUser, setOpenUser] = useState<{ id: string; name: string } | null>(null);
 
   const loadLeaderboard = useCallback(async (kind: "coins" | "profit") => {
@@ -112,16 +112,19 @@ const StockInvestor = () => {
   };
 
   const fetchQuote = useCallback(async (symbol: string) => {
+    quoteRequestRef.current?.abort();
+    const controller = new AbortController();
+    quoteRequestRef.current = controller;
     try {
       const res = await fetch(
-        `https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/stock-chart?symbol=${encodeURIComponent(symbol)}&interval=1m&range=1d&t=${Date.now()}`,
-        { cache: "no-store" }
+        `/api/market?symbol=${encodeURIComponent(symbol)}&interval=1m&range=1d`, { signal: controller.signal }
       );
+      if (!res.ok) throw new Error("Quote unavailable");
       const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      setQuote(data);
+      if (data.error || !Number.isFinite(data.regularMarketPrice)) throw new Error("Quote unavailable");
+      if (!controller.signal.aborted) setQuote(data);
     } catch {
-      /* ignore */
+      if (!controller.signal.aborted) setQuote(null);
     }
   }, []);
 
@@ -133,18 +136,16 @@ const StockInvestor = () => {
 
   const fetchLivePricesForHoldings = useCallback(async (hs: Holding[]) => {
     const prices: Record<string, { price: number; currency: string }> = {};
-    await Promise.all(hs.map(async (h) => {
-      try {
-        const r = await fetch(`https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/stock-chart?symbol=${encodeURIComponent(h.symbol)}&interval=1m&range=1d&t=${Date.now()}`, { cache: "no-store" });
-        const d = await r.json();
-        if (d?.regularMarketPrice) prices[h.symbol] = { price: d.regularMarketPrice, currency: d.currency || h.currency };
-      } catch { /* ignore */ }
-    }));
+    const quotes = await fetchMarketQuotes(hs.map(h => h.symbol));
+    for (const quote of quotes) {
+      if (quote.regularMarketPrice != null) prices[quote.symbol] = { price: quote.regularMarketPrice, currency: quote.currency || "USD" };
+    }
     setLivePrices(p => ({ ...p, ...prices }));
   }, []);
 
   useEffect(() => { fetchHoldings(); }, [fetchHoldings]);
   useEffect(() => { if (holdings.length) fetchLivePricesForHoldings(holdings); }, [holdings, fetchLivePricesForHoldings]);
+  useEffect(() => { setQuote(null); }, [activeTicker]);
 
   useEffect(() => {
     fetchQuote(activeTicker);
@@ -153,25 +154,8 @@ const StockInvestor = () => {
       fetchQuote(activeTicker);
       if (holdings.length) fetchLivePricesForHoldings(holdings);
     }, REFRESH_MS);
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+    return () => { if (intervalRef.current) clearInterval(intervalRef.current); quoteRequestRef.current?.abort(); };
   }, [activeTicker, fetchQuote, fetchLivePricesForHoldings, holdings]);
-
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = query.trim();
-    if (!q) return;
-    if (/^[A-Z0-9]{1,6}([.-][A-Z0-9]{1,6})?$/.test(q)) {
-      setActiveTicker(q.toUpperCase()); setQuery(""); return;
-    }
-    setSearching(true);
-    try {
-      const r = await fetch(`https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/stock-chart?q=${encodeURIComponent(q)}`);
-      const d = await r.json();
-      const first = d?.quotes?.[0]?.symbol;
-      if (first) { setActiveTicker(first); setQuery(""); }
-      else toast({ title: "No match", description: `No stock/crypto found for "${q}"`, variant: "destructive" });
-    } finally { setSearching(false); }
-  };
 
   const trade = async (type: "buy" | "sell", symbolOverride?: string, qtyOverride?: number) => {
     if (!user) { toast({ title: "Sign in needed", description: "Log in to trade." }); return; }
@@ -319,13 +303,7 @@ const StockInvestor = () => {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* LEFT: trade panel */}
           <div className="lg:col-span-2 space-y-6">
-            <form onSubmit={handleSearch} className="relative">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
-              <input value={query} onChange={e => setQuery(e.target.value)}
-                placeholder="Search any stock or crypto (NVDA, BTC-USD, RELIANCE.NS)"
-                className="w-full h-14 pl-12 pr-4 rounded-xl bg-secondary/50 border border-border/50 focus:outline-none focus:ring-2 focus:ring-primary/40" />
-              {searching && <RefreshCw className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-muted-foreground" />}
-            </form>
+            <MarketSearch onSelect={setActiveTicker} placeholder="Search stocks or crypto (NVDA, BTC-USD, RELIANCE.NS)" />
 
             <div className="flex flex-wrap gap-2">
               {POPULAR.map(t => (
@@ -363,11 +341,11 @@ const StockInvestor = () => {
                     </div>
                     <div className="text-xs text-muted-foreground mt-1">Cost: <span className="font-mono">{(Number(qty) * price).toFixed(2)} coins</span></div>
                   </div>
-                  <button onClick={() => trade("buy")} disabled={busy}
+                <button onClick={() => trade("buy")} disabled={busy || !quote}
                     className="h-10 px-5 rounded-lg bg-green-500 text-white font-semibold hover:bg-green-600 disabled:opacity-60 flex items-center justify-center gap-2">
                     <TrendingUp className="w-4 h-4" /> Buy
                   </button>
-                  <button onClick={() => trade("sell")} disabled={busy}
+                <button onClick={() => trade("sell")} disabled={busy || !quote}
                     className="h-10 px-5 rounded-lg bg-red-500 text-white font-semibold hover:bg-red-600 disabled:opacity-60 flex items-center justify-center gap-2">
                     <TrendingDown className="w-4 h-4" /> Sell
                   </button>

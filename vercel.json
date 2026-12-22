@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/kaia-chat.js": { "maxDuration": 60 },
+    "api/kaia-tip.js": { "maxDuration": 60 },
+    "api/market.js": { "maxDuration": 30 }
+  },
+  "rewrites": [
+    { "source": "/((?!api/|assets/|favicon.ico|robots.txt).*)", "destination": "/index.html" }
+  ]
+}

@@ -1,17 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider } from "@/contexts/AuthContext";
 import Index from "./pages/Index.tsx";
-import DreamGirl from "./pages/DreamGirl.tsx";
-import LiveMarket from "./pages/LiveMarket.tsx";
-import StockInvestor from "./pages/StockInvestor.tsx";
-import ForexInvestor from "./pages/ForexInvestor.tsx";
-import CopyTrading from "./pages/CopyTrading.tsx";
-import Auth from "./pages/Auth.tsx";
-import ResetPassword from "./pages/ResetPassword.tsx";
-import NotFound from "./pages/NotFound.tsx";
+
+const DreamGirl = lazy(() => import("./pages/DreamGirl.tsx"));
+const LiveMarket = lazy(() => import("./pages/LiveMarket.tsx"));
+const StockInvestor = lazy(() => import("./pages/StockInvestor.tsx"));
+const ForexInvestor = lazy(() => import("./pages/ForexInvestor.tsx"));
+const CopyTrading = lazy(() => import("./pages/CopyTrading.tsx"));
+const Auth = lazy(() => import("./pages/Auth.tsx"));
+const ResetPassword = lazy(() => import("./pages/ResetPassword.tsx"));
+const NotFound = lazy(() => import("./pages/NotFound.tsx"));
 
 const queryClient = new QueryClient();
 
@@ -21,6 +23,7 @@ const App = () => (
       <Toaster />
       <BrowserRouter>
         <AuthProvider>
+          <Suspense fallback={<div className="min-h-screen bg-background" aria-label="Loading page" />}>
           <Routes>
             <Route path="/" element={<Index />} />
             <Route path="/auth" element={<Auth />} />
@@ -32,6 +35,7 @@ const App = () => (
             <Route path="/copy" element={<CopyTrading />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </Suspense>
         </AuthProvider>
       </BrowserRouter>
     </TooltipProvider>

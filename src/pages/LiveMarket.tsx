@@ -16,10 +16,9 @@ import { Navbar } from "@/components/Navbar";
 import { CandlestickBackground } from "@/components/CandlestickBackground";
 import { Footer } from "@/components/Footer";
 import { DreamGirlChat } from "@/components/DreamGirlChat";
+import { MarketSearch } from "@/components/MarketSearch";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler);
-
-const SUPABASE_PROJECT_ID = import.meta.env.VITE_SUPABASE_PROJECT_ID;
 
 const POPULAR_TICKERS = [
   { label: "NVIDIA", symbol: "NVDA" },
@@ -56,7 +55,7 @@ interface KaiaTip {
 }
 
 const LIVE_REFRESH_MS = 1000;
-const TIP_REFRESH_MS = 90000;
+const TIP_REFRESH_MS = 300000;
 const MAX_LIVE_POINTS = 600;
 
 const buildLiveChartData = (incoming: ChartData, previous?: ChartData | null): ChartData => {
@@ -82,12 +81,16 @@ const buildLiveChartData = (incoming: ChartData, previous?: ChartData | null): C
     }
   });
 
-  const liveTimestamp = Math.floor(Date.now() / 1000);
+  const liveTimestamp = incoming.regularMarketTime;
   const livePrice = incoming.regularMarketPrice;
-  if (Number.isFinite(livePrice)) {
-    timestamps.push(liveTimestamp);
-    closes.push(livePrice);
-    volumes.push(incoming.volumes?.at(-1) ?? null);
+  if (Number.isFinite(livePrice) && Number.isFinite(liveTimestamp)) {
+    const index = timestamps.indexOf(liveTimestamp);
+    if (index >= 0) closes[index] = livePrice;
+    else {
+      timestamps.push(liveTimestamp);
+      closes.push(livePrice);
+      volumes.push(incoming.volumes?.at(-1) ?? null);
+    }
   }
 
   const sorted = timestamps.map((timestamp, index) => ({
@@ -107,7 +110,6 @@ const buildLiveChartData = (incoming: ChartData, previous?: ChartData | null): C
 };
 
 const LiveMarket = () => {
-  const [query, setQuery] = useState("");
   const [activeTicker, setActiveTicker] = useState("NVDA");
   const [chartData, setChartData] = useState<ChartData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -117,69 +119,83 @@ const LiveMarket = () => {
   const [tipLoading, setTipLoading] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const tipIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const isFetchingRef = useRef(false);
-  const isFetchingTipRef = useRef(false);
+  const chartRequestRef = useRef<AbortController | null>(null);
+  const tipRequestRef = useRef<AbortController | null>(null);
+  const latestChartRef = useRef<ChartData | null>(null);
+  latestChartRef.current = chartData;
+  const [tipError, setTipError] = useState("");
 
   const fetchChart = useCallback(async (symbol: string, mode: "initial" | "live" = "live") => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
+    if (chartRequestRef.current && mode === "live") return;
+    chartRequestRef.current?.abort();
+    const controller = new AbortController();
+    chartRequestRef.current = controller;
     if (mode === "initial") setLoading(true);
     setError(null);
     try {
       const res = await fetch(
-        `https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/stock-chart?symbol=${encodeURIComponent(symbol)}&interval=1m&range=1d&t=${Date.now()}`,
-        { cache: "no-store" }
+        `/api/market?symbol=${encodeURIComponent(symbol)}&interval=1m&range=1d`, { signal: controller.signal }
       );
       if (!res.ok) throw new Error("Failed to fetch");
       const data = await res.json() as ChartData & { error?: string };
       if (data.error) throw new Error(data.error);
+      if (controller.signal.aborted) return;
       setChartData(prev => buildLiveChartData(data, mode === "live" ? prev : null));
       setLastUpdated(new Date());
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Failed to fetch data");
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Failed to fetch data");
     } finally {
-      if (mode === "initial") setLoading(false);
-      isFetchingRef.current = false;
+      if (chartRequestRef.current === controller) {
+        if (mode === "initial") setLoading(false);
+        chartRequestRef.current = null;
+      }
     }
   }, []);
 
   const fetchTip = useCallback(async (symbol: string, price: number, changePercent: number, currency: string, closes: (number | null)[], volumes: (number | null)[]) => {
-    if (isFetchingTipRef.current) return;
     if (!Number.isFinite(price) || price <= 0) return;
-    isFetchingTipRef.current = true;
+    tipRequestRef.current?.abort();
+    const controller = new AbortController();
+    tipRequestRef.current = controller;
     setTipLoading(true);
+    setTipError("");
     try {
       const cleanCloses = (closes || []).filter((c): c is number => c != null && Number.isFinite(c));
       const cleanVols = (volumes || []).map((v) => (v == null ? 0 : v));
       const res = await fetch(
-        `https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/kaia-tip`,
+        `/api/kaia-tip`,
         {
           method: "POST",
+          signal: controller.signal,
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
           },
           body: JSON.stringify({ symbol, price, changePercent, currency, closes: cleanCloses, volumes: cleanVols }),
         }
       );
-      if (!res.ok) throw new Error("tip failed");
+      if (!res.ok) throw new Error(res.status === 503 ? "Configure an AI provider to enable Kaia's analysis." : "AI analysis is temporarily unavailable.");
       const data = await res.json();
-      if (!data.error) setTip(data);
-    } catch {
-      /* silent */
+      if (!controller.signal.aborted && !data.error) setTip(data);
+    } catch (error) {
+      if (!controller.signal.aborted) setTipError(error instanceof Error ? error.message : "AI analysis is temporarily unavailable.");
     } finally {
-      setTipLoading(false);
-      isFetchingTipRef.current = false;
+      if (tipRequestRef.current === controller) { setTipLoading(false); tipRequestRef.current = null; }
     }
   }, []);
 
   useEffect(() => {
     setTip(null);
+    setTipError("");
+    setChartData(null);
     fetchChart(activeTicker, "initial");
     if (intervalRef.current) clearInterval(intervalRef.current);
     intervalRef.current = setInterval(() => fetchChart(activeTicker, "live"), LIVE_REFRESH_MS);
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
+      chartRequestRef.current?.abort();
+      chartRequestRef.current = null;
+      tipRequestRef.current?.abort();
+      tipRequestRef.current = null;
     };
   }, [activeTicker, fetchChart]);
 
@@ -192,47 +208,18 @@ const LiveMarket = () => {
     fetchTip(chartData.symbol, price, pct, chartData.currency, chartData.closes, chartData.volumes);
     if (tipIntervalRef.current) clearInterval(tipIntervalRef.current);
     tipIntervalRef.current = setInterval(() => {
-      const cur = chartData.regularMarketPrice;
-      const cprev = chartData.previousClose ?? cur;
+      const latest = latestChartRef.current;
+      if (!latest || latest.symbol !== chartData.symbol) return;
+      const cur = latest.regularMarketPrice;
+      const cprev = latest.previousClose ?? cur;
       const cpct = cprev > 0 ? ((cur - cprev) / cprev) * 100 : 0;
-      fetchTip(chartData.symbol, cur, cpct, chartData.currency, chartData.closes, chartData.volumes);
+      fetchTip(latest.symbol, cur, cpct, latest.currency, latest.closes, latest.volumes);
     }, TIP_REFRESH_MS);
     return () => {
       if (tipIntervalRef.current) clearInterval(tipIntervalRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chartData?.symbol]);
-
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = query.trim();
-    if (!q) return;
-    const looksLikeTicker = /^[A-Z0-9]{1,6}([.-][A-Z0-9]{1,6})?$/.test(q);
-    if (looksLikeTicker) {
-      setActiveTicker(q.toUpperCase());
-      setQuery("");
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/stock-chart?q=${encodeURIComponent(q)}`
-      );
-      const data = await res.json();
-      const first = data?.quotes?.[0]?.symbol;
-      if (first) {
-        setActiveTicker(first);
-        setQuery("");
-      } else {
-        setError(`No match found for "${q}"`);
-      }
-    } catch {
-      setError("Search failed. Try a ticker symbol.");
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const price = chartData?.regularMarketPrice ?? 0;
   const prevClose = chartData?.previousClose ?? price;
@@ -331,7 +318,7 @@ const LiveMarket = () => {
           <h1 className="text-3xl sm:text-5xl font-semibold tracking-tighter">
             Live <span className="text-primary">Market</span>
           </h1>
-          <p className="text-muted-foreground mt-2">Real-time prices, charts & Kaia's smart tips. Auto-updates every second.</p>
+          <p className="text-muted-foreground mt-2">Market prices, charts & Kaia's smart tips. Checks for updates every second.</p>
         </motion.div>
 
         {/* Split layout: chart left, Kaia right */}
@@ -339,21 +326,12 @@ const LiveMarket = () => {
           {/* LEFT: Search + Chart + Tip */}
           <div className="lg:col-span-2 space-y-6">
             {/* Search */}
-            <motion.form
+            <motion.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
-              onSubmit={handleSearch}
             >
-              <div className="relative">
-                <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
-                <input
-                  value={query}
-                  onChange={e => setQuery(e.target.value)}
-                  placeholder="Search any stock or crypto... (NVDA, BTC-USD, RELIANCE.NS)"
-                  className="w-full h-14 pl-12 pr-4 rounded-xl bg-secondary/50 border border-border/50 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary/50 text-base transition-all"
-                />
-              </div>
-            </motion.form>
+              <MarketSearch onSelect={setActiveTicker} placeholder="Search stocks, crypto, forex or indices" />
+            </motion.div>
 
             {/* Popular Tickers */}
             <div className="flex flex-wrap gap-2">
@@ -448,7 +426,7 @@ const LiveMarket = () => {
                 </div>
 
                 {!tip && !tipLoading && (
-                  <p className="text-sm text-muted-foreground">Analyzing live data...</p>
+                  <p className="text-sm text-muted-foreground">{tipError || "Waiting for market analysis."}</p>
                 )}
 
                 {tip && (

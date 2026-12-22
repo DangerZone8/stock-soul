@@ -1,0 +1,76 @@
+import test, { mock } from "node:test";
+import assert from "node:assert/strict";
+import { normalizeSymbol, getChart, getQuotes, handleMarket, searchMarket } from "../server/market.js";
+import { availableProviders, selectProvider, callModel } from "../server/ai.js";
+import { extractSymbols, handleChat, handleTip, handleProviders } from "../server/kaia.js";
+
+const chartResult = symbol => ({ chart: { result: [{ meta: { symbol, currency: "USD", regularMarketPrice: 105, chartPreviousClose: 100, regularMarketTime: 123 },
+  timestamp: [1, 2], indicators: { quote: [{ close: [100, 105], volume: [20, 30] }] } }] } });
+
+test("normalizes common aliases and accepts international, currency and index symbols", () => {
+  assert.equal(normalizeSymbol("btc"), "BTC-USD");
+  for (const symbol of ["RELIANCE.NS", "EURUSD=X", "^GSPC", "BRK-B", "7203.T"]) assert.equal(normalizeSymbol(symbol), symbol);
+  assert.equal(normalizeSymbol("../bad"), null);
+});
+
+test("charts, batch quotes and search share the market adapter", async () => {
+  const fetchMock = mock.method(globalThis, "fetch", async url => {
+    const parsed = new URL(url);
+    if (parsed.pathname.includes("search")) return Response.json({ quotes: [{ symbol: "AAPL", shortname: "Apple", exchDisp: "NASDAQ" }] });
+    return Response.json(chartResult(decodeURIComponent(parsed.pathname.split("/").at(-1))));
+  });
+  try {
+    assert.equal((await getChart("AAPL", "1d", "2d")).regularMarketPrice, 105);
+    assert.deepEqual((await getQuotes(["AAPL", "AAPL", "BTC"])).map(q => q.symbol), ["AAPL", "BTC-USD"]);
+    assert.equal((await searchMarket("Apple"))[0].name, "Apple");
+    assert.equal((await handleMarket(new Request("http://localhost/api/market?symbol=..%2Fbad"))).status, 400);
+  } finally { fetchMock.mock.restore(); }
+});
+
+test("provider selection uses configured keys and respects preferences", () => {
+  const env = { OPENAI_API_KEY: "test", GEMINI_API_KEY: "test", AI_DEFAULT_PROVIDER: "gemini" };
+  assert.deepEqual(availableProviders(env).map(p => p.id), ["openai", "gemini"]);
+  assert.equal(selectProvider("auto", env), "gemini");
+  assert.equal(selectProvider("anthropic", env), null);
+  assert.equal(selectProvider("auto", { ...env, AI_TIP_PROVIDER: "openai" }, true), "openai");
+  assert.deepEqual(handleProviders(new Request("http://localhost/api/ai-providers"), env).status, 200);
+});
+
+test("all provider streams normalize to Kaia's SSE format", async () => {
+  const events = {
+    openai: { choices: [{ delta: { content: "Hello" } }] },
+    lovable: { choices: [{ delta: { content: "Hello" } }] },
+    gemini: { candidates: [{ content: { parts: [{ text: "Hello" }] } }] },
+    anthropic: { type: "content_block_delta", delta: { text: "Hello" } },
+  };
+  for (const [provider, event] of Object.entries(events)) {
+    const fetchMock = mock.method(globalThis, "fetch", async () => new Response(`event: message\n\ndata: ${JSON.stringify(event)}\n\n`));
+    try {
+      const stream = await callModel({ provider, system: "Test", messages: [{ role: "user", content: "Hi" }], stream: true,
+        env: { OPENAI_API_KEY: "test", LOVABLE_API_KEY: "test", GEMINI_API_KEY: "test", ANTHROPIC_API_KEY: "test" } });
+      const text = await new Response(stream).text();
+      assert.match(text, /"content":"Hello"/);
+      assert.match(text, /data: \[DONE\]/);
+    } finally { fetchMock.mock.restore(); }
+  }
+});
+
+test("Kaia finds symbols and reports missing provider", async () => {
+  assert.deepEqual(extractSymbols("Compare AAPL and RELIANCE.NS"), ["RELIANCE.NS", "AAPL"]);
+  const request = new Request("http://localhost/api/kaia-chat", { method: "POST", body: JSON.stringify({ mode: "default", messages: [{ role: "user", content: "Hello" }] }) });
+  assert.equal((await handleChat(request, {})).status, 503);
+});
+
+test("tip validates input and returns structured provider output", async () => {
+  const fetchMock = mock.method(globalThis, "fetch", async url => String(url).includes("news.google")
+    ? new Response("<rss></rss>")
+    : Response.json({ choices: [{ message: { content: JSON.stringify({ action: "hold", confidence: "low", sentiment: "neutral", entry: null, stop: null, target: null, move_reason: "Mixed", take: "Wait for more data." }) } }] }));
+  try {
+    const request = new Request("http://localhost/api/kaia-tip", { method: "POST", body: JSON.stringify({ symbol: "AAPL", price: 105, closes: [100, 101, 102, 103, 105] }) });
+    const response = await handleTip(request, { OPENAI_API_KEY: "test" });
+    assert.equal(response.status, 200);
+    const tip = await response.json();
+    assert.equal(tip.action, "hold");
+    assert.equal(tip.technicals.last, 105);
+  } finally { fetchMock.mock.restore(); }
+});

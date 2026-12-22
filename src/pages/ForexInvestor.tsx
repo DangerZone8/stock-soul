@@ -11,9 +11,10 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
+import { MarketSearch } from "@/components/MarketSearch";
+import { fetchMarketQuotes } from "@/lib/market";
 
-const SUPABASE_PROJECT_ID = import.meta.env.VITE_SUPABASE_PROJECT_ID;
-const REFRESH_MS = 3000;
+const REFRESH_MS = 1000;
 
 const FOREX_PAIRS = [
   { label: "EUR/USD", symbol: "EURUSD=X" },
@@ -60,29 +61,31 @@ const fmtForex = (n: number, symbol: string) => {
 
 const ForexInvestor = () => {
   const { user, profile, refreshProfile } = useAuth();
-  const [query, setQuery] = useState("");
   const [activePair, setActivePair] = useState("EURUSD=X");
   const [quote, setQuote] = useState<Quote | null>(null);
   const [holdings, setHoldings] = useState<ForexHolding[]>([]);
   const [livePrices, setLivePrices] = useState<Record<string, { price: number; currency: string }>>({});
   const [qty, setQty] = useState("1000");
   const [busy, setBusy] = useState(false);
-  const [searching, setSearching] = useState(false);
   const [flash, setFlash] = useState<{ kind: "profit" | "loss"; text: string } | null>(null);
   const [assetType, setAssetType] = useState<"forex" | "crypto">("forex");
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const quoteRequestRef = useRef<AbortController | null>(null);
 
   const fetchQuote = useCallback(async (symbol: string) => {
+    quoteRequestRef.current?.abort();
+    const controller = new AbortController();
+    quoteRequestRef.current = controller;
     try {
       const res = await fetch(
-        `https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/stock-chart?symbol=${encodeURIComponent(symbol)}&interval=1m&range=1d&t=${Date.now()}`,
-        { cache: "no-store" }
+        `/api/market?symbol=${encodeURIComponent(symbol)}&interval=1m&range=1d`, { signal: controller.signal }
       );
+      if (!res.ok) throw new Error("Quote unavailable");
       const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      setQuote(data);
+      if (data.error || !Number.isFinite(data.regularMarketPrice)) throw new Error("Quote unavailable");
+      if (!controller.signal.aborted) setQuote(data);
     } catch {
-      /* ignore */
+      if (!controller.signal.aborted) setQuote(null);
     }
   }, []);
 
@@ -94,18 +97,16 @@ const ForexInvestor = () => {
 
   const fetchLivePricesForHoldings = useCallback(async (hs: ForexHolding[]) => {
     const prices: Record<string, { price: number; currency: string }> = {};
-    await Promise.all(hs.map(async (h) => {
-      try {
-        const r = await fetch(`https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/stock-chart?symbol=${encodeURIComponent(h.symbol)}&interval=1m&range=1d&t=${Date.now()}`, { cache: "no-store" });
-        const d = await r.json();
-        if (d?.regularMarketPrice) prices[h.symbol] = { price: d.regularMarketPrice, currency: d.currency || h.currency };
-      } catch { /* ignore */ }
-    }));
+    const quotes = await fetchMarketQuotes(hs.map(h => h.symbol));
+    for (const quote of quotes) {
+      if (quote.regularMarketPrice != null) prices[quote.symbol] = { price: quote.regularMarketPrice, currency: quote.currency || "USD" };
+    }
     setLivePrices(p => ({ ...p, ...prices }));
   }, []);
 
   useEffect(() => { fetchHoldings(); }, [fetchHoldings]);
   useEffect(() => { if (holdings.length) fetchLivePricesForHoldings(holdings); }, [holdings, fetchLivePricesForHoldings]);
+  useEffect(() => { setQuote(null); }, [activePair]);
 
   useEffect(() => {
     fetchQuote(activePair);
@@ -114,33 +115,8 @@ const ForexInvestor = () => {
       fetchQuote(activePair);
       if (holdings.length) fetchLivePricesForHoldings(holdings);
     }, REFRESH_MS);
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+    return () => { if (intervalRef.current) clearInterval(intervalRef.current); quoteRequestRef.current?.abort(); };
   }, [activePair, fetchQuote, fetchLivePricesForHoldings, holdings]);
-
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = query.trim().toUpperCase();
-    if (!q) return;
-    if (/^[A-Z]{3}[A-Z]{3}=X$/.test(q) || /^[A-Z]+-USD$/.test(q)) {
-      setActivePair(q);
-      setQuery("");
-      return;
-    }
-    setSearching(true);
-    try {
-      const r = await fetch(`https://${SUPABASE_PROJECT_ID}.supabase.co/functions/v1/stock-chart?q=${encodeURIComponent(q)}`);
-      const d = await r.json();
-      const first = d?.quotes?.[0]?.symbol;
-      if (first) {
-        setActivePair(first);
-        setQuery("");
-      } else {
-        toast({ title: "No match", description: `No pair found for "${q}"`, variant: "destructive" });
-      }
-    } finally {
-      setSearching(false);
-    }
-  };
 
   const trade = async (type: "buy" | "sell", symbolOverride?: string, qtyOverride?: number) => {
     if (!user) {
@@ -282,13 +258,7 @@ const ForexInvestor = () => {
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
-            <form onSubmit={handleSearch} className="relative">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
-              <input value={query} onChange={e => setQuery(e.target.value)}
-                placeholder={assetType === "forex" ? "Search pairs (EURUSD=X, GBPUSD=X...)" : "Search crypto (BTC-USD, ETH-USD...)"}
-                className="w-full h-14 pl-12 pr-4 rounded-xl bg-secondary/50 border border-border/50 focus:outline-none focus:ring-2 focus:ring-primary/40" />
-              {searching && <RefreshCw className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-muted-foreground" />}
-            </form>
+            <MarketSearch onSelect={setActivePair} placeholder={assetType === "forex" ? "Search currency pairs (EURUSD=X, GBPUSD=X...)" : "Search crypto (BTC-USD, ETH-USD...)"} />
 
             <div className="flex flex-wrap gap-2">
               {(assetType === "forex" ? FOREX_PAIRS : CRYPTO_PAIRS).map(pair => (
@@ -326,11 +296,11 @@ const ForexInvestor = () => {
                     </div>
                     <div className="text-xs text-muted-foreground mt-1">Position value: <span className="font-mono">{(Number(qty) * price).toFixed(2)} coins</span></div>
                   </div>
-                  <button onClick={() => trade("buy")} disabled={busy}
+                <button onClick={() => trade("buy")} disabled={busy || !quote}
                     className="h-10 px-5 rounded-lg bg-green-500 text-white font-semibold hover:bg-green-600 disabled:opacity-60 flex items-center justify-center gap-2">
                     <TrendingUp className="w-4 h-4" /> Buy
                   </button>
-                  <button onClick={() => trade("sell")} disabled={busy}
+                <button onClick={() => trade("sell")} disabled={busy || !quote}
                     className="h-10 px-5 rounded-lg bg-red-500 text-white font-semibold hover:bg-red-600 disabled:opacity-60 flex items-center justify-center gap-2">
                     <TrendingDown className="w-4 h-4" /> Sell
                   </button>

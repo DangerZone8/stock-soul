@@ -1,73 +1,53 @@
-import { useEffect, useRef } from "react";
-import useStockData from "@/hooks/useStockData";
+import { useEffect, useRef, useState } from "react";
 
-const DEFAULT_SYMBOLS = ["AAPL", "TSLA", "NVDA", "SPY", "AMZN", "MSFT", "GOOGL", "META", "BTC", "ETH", "QQQ", "AMD"];
+const SYMBOLS = ["AAPL", "TSLA", "NVDA", "SPY", "AMZN", "MSFT", "GOOGL", "META", "BTC-USD", "ETH-USD", "QQQ", "AMD"];
 
-const FALLBACK_DATA = [
-  { symbol: "AAPL", value: "198.11", change: 0.9 },
-  { symbol: "TSLA", value: "178.22", change: 2.3 },
-  { symbol: "NVDA", value: "124.60", change: 1.8 },
-  { symbol: "SPY", value: "512.40", change: 0.4 },
-  { symbol: "AMZN", value: "182.50", change: 1.1 },
-  { symbol: "MSFT", value: "415.30", change: -0.4 },
-  { symbol: "GOOGL", value: "155.72", change: -0.7 },
-  { symbol: "META", value: "505.15", change: 3.2 },
-  { symbol: "BTC", value: "67,420", change: 2.1 },
-  { symbol: "ETH", value: "3,512", change: 1.5 },
-  { symbol: "QQQ", value: "438.90", change: 0.6 },
-  { symbol: "AMD", value: "164.30", change: -1.2 },
-];
-
-function TickerItem({ symbol }: { symbol: string }) {
-  const { data, loading, error } = useStockData(symbol);
-
-  if (loading || error || !data) {
-    const fb = FALLBACK_DATA.find(f => f.symbol === symbol);
-    if (!fb) return null;
-    return (
-      <span className="font-mono text-xs flex items-center gap-1.5 shrink-0">
-        <span className="text-muted-foreground font-semibold">{fb.symbol}</span>
-        <span className="text-foreground/60">${fb.value}</span>
-        <span className={fb.change >= 0 ? "ticker-positive" : "ticker-negative"}>
-          {fb.change >= 0 ? "▲" : "▼"} {Math.abs(fb.change).toFixed(2)}%
-        </span>
-      </span>
-    );
-  }
-
-  const price = parseFloat(data['05. price']).toFixed(2);
-  const changePercent = parseFloat(data['10. change percent']).toFixed(2);
-  const isUp = parseFloat(changePercent) >= 0;
-
-  return (
-    <span className="font-mono text-xs flex items-center gap-1.5 shrink-0">
-      <span className="text-muted-foreground font-semibold">{symbol}</span>
-      <span className="text-foreground/60">${price}</span>
-      <span className={isUp ? "ticker-positive" : "ticker-negative"}>
-        {isUp ? "▲" : "▼"} {Math.abs(parseFloat(changePercent))}%
-      </span>
-    </span>
-  );
+interface TickerQuote {
+  symbol: string;
+  currency?: string;
+  regularMarketPrice?: number;
+  previousClose?: number;
+  unavailable?: boolean;
 }
 
 export function TickerTape() {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const allSymbols = [...DEFAULT_SYMBOLS, ...DEFAULT_SYMBOLS];
+  const [quotes, setQuotes] = useState<Record<string, TickerQuote>>({});
+
+  useEffect(() => {
+    let active = true;
+    let fetching = false;
+    const refresh = async () => {
+      if (fetching) return;
+      fetching = true;
+      try {
+        const response = await fetch(`/api/market?symbols=${encodeURIComponent(SYMBOLS.join(","))}`);
+        if (!response.ok) return;
+        const data = await response.json();
+        if (active && Array.isArray(data.quotes)) {
+          setQuotes(Object.fromEntries(data.quotes.map((quote: TickerQuote) => [quote.symbol, quote])));
+        }
+      } catch { /* Keep the last available quotes. */ }
+      finally { fetching = false; }
+    };
+    refresh();
+    const interval = setInterval(refresh, 1000);
+    return () => { active = false; clearInterval(interval); };
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     let animationId: number;
     let pos = 0;
-    const speed = 0.5;
-
-    const animate = () => {
-      pos -= speed;
+    let lastTime = 0;
+    const animate = (time: number) => {
+      if (lastTime) pos -= Math.min(time - lastTime, 50) * 0.03;
+      lastTime = time;
       if (Math.abs(pos) >= el.scrollWidth / 2) pos = 0;
       el.style.transform = `translateX(${pos}px)`;
       animationId = requestAnimationFrame(animate);
     };
-
     animationId = requestAnimationFrame(animate);
     return () => cancelAnimationFrame(animationId);
   }, []);
@@ -75,9 +55,26 @@ export function TickerTape() {
   return (
     <div className="w-full overflow-hidden bg-card/30 border-b border-border/30 py-2.5 backdrop-blur-md">
       <div ref={scrollRef} className="flex whitespace-nowrap gap-8">
-        {allSymbols.map((symbol, i) => (
-          <TickerItem key={`${symbol}-${i}`} symbol={symbol} />
-        ))}
+        {[...SYMBOLS, ...SYMBOLS].map((symbol, index) => {
+          const quote = quotes[symbol];
+          const price = quote?.regularMarketPrice;
+          const previous = quote?.previousClose;
+          const change = price != null && previous ? (price / previous - 1) * 100 : null;
+          const label = symbol.replace(/-USD$/, "");
+          const formatted = price == null ? "—" : new Intl.NumberFormat("en-US", {
+            style: "currency", currency: quote?.currency || "USD", maximumFractionDigits: 2,
+          }).format(price);
+          return (
+            <span key={`${symbol}-${index}`} aria-hidden={index >= SYMBOLS.length || undefined}
+              className="font-mono text-xs flex items-center gap-1.5 shrink-0">
+              <span className="text-muted-foreground font-semibold">{label}</span>
+              <span className="text-foreground/60">{formatted}</span>
+              {change != null && <span className={change >= 0 ? "ticker-positive" : "ticker-negative"}>
+                {change >= 0 ? "▲" : "▼"} {Math.abs(change).toFixed(2)}%
+              </span>}
+            </span>
+          );
+        })}
       </div>
     </div>
   );

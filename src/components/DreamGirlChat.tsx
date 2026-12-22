@@ -19,6 +19,8 @@ interface UploadedFile {
   dataUrl: string;
 }
 
+interface AiProvider { id: string; label: string; }
+
 const INITIAL_MESSAGES: Message[] = [
   {
     id: "1",
@@ -45,10 +47,27 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [mode, setMode] = useState<KaiaMode>(null);
+  const [providers, setProviders] = useState<AiProvider[]>([]);
+  const [provider, setProvider] = useState("");
+  const [providersLoaded, setProvidersLoaded] = useState(false);
   const [attachedFile, setAttachedFile] = useState<UploadedFile | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/ai-providers", { signal: controller.signal })
+      .then(response => { if (!response.ok) throw new Error("Unavailable"); return response.json(); })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setProviders(Array.isArray(data.providers) ? data.providers : []);
+        setProvider(data.defaultProvider || "");
+      })
+      .catch(() => {})
+      .finally(() => { if (!controller.signal.aborted) setProvidersLoaded(true); });
+    return () => controller.abort();
+  }, []);
 
   // Persist messages globally so Kaia remembers across tabs/pages
   useEffect(() => {
@@ -96,16 +115,24 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      toast({ title: "File too large", description: "Max 10MB", variant: "destructive" });
+    if (file.size > 2.8 * 1024 * 1024) {
+      toast({ title: "File too large", description: "Maximum attachment size is 2.8 MB.", variant: "destructive" });
+      return;
+    }
+    const extension = file.name.split(".").pop()?.toLowerCase() || "";
+    const fallbackTypes: Record<string, string> = { txt: "text/plain", csv: "text/csv", json: "application/json", md: "text/markdown",
+      pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+    if (!fallbackTypes[extension]) {
+      toast({ title: "Unsupported attachment", description: "Choose an image, PDF, or text file.", variant: "destructive" });
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
+      const mime = fallbackTypes[extension];
       setAttachedFile({
         name: file.name,
-        type: file.type,
-        dataUrl: reader.result as string,
+        type: mime,
+        dataUrl: String(reader.result).replace(/^data:[^;]*;/, `data:${mime};`),
       });
     };
     reader.readAsDataURL(file);
@@ -144,9 +171,9 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
     let assistantContent = "";
 
     try {
-      const chatUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/kaia-chat`;
+      const chatUrl = "/api/kaia-chat";
 
-      const body: any = { messages: apiMessages, mode, context, portfolio };
+      const body: any = { messages: apiMessages, mode, context, portfolio, provider };
       if (fileInfo) {
         body.file = {
           name: fileInfo.name,
@@ -159,7 +186,6 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
         },
         body: JSON.stringify(body),
       });
@@ -267,6 +293,15 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
 
       {/* Mode Toggle */}
       <div className="px-3 sm:px-4 pt-3 pb-1">
+        {providers.length > 0 ? (
+          <label className="flex items-center gap-2 text-xs text-muted-foreground mb-2">
+            AI provider
+            <select value={provider} onChange={e => setProvider(e.target.value)} disabled={isTyping}
+              className="rounded-md bg-background border border-border px-2 py-1 text-foreground">
+              {providers.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+        ) : providersLoaded && <p className="text-xs text-muted-foreground mb-2">AI is unavailable until a provider is configured.</p>}
         <div className="flex items-center gap-1 p-1 rounded-xl bg-muted/50 border border-border/30">
           {modes.map((m) => (
             <button
@@ -358,7 +393,7 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.csv,.txt,.doc,.docx,.xls,.xlsx"
+            accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.csv,.txt,.json,.md"
             onChange={handleFileSelect}
             className="hidden"
           />
@@ -381,7 +416,7 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
           />
           <button
             type="submit"
-            disabled={(!input.trim() && !attachedFile) || isTyping || !mode}
+            disabled={(!input.trim() && !attachedFile) || isTyping || !mode || !provider}
             className="btn-terminal px-4 disabled:opacity-30 disabled:cursor-not-allowed min-w-[44px] min-h-[44px] flex items-center justify-center"
           >
             <Send className="w-5 h-5" strokeWidth={1.5} />
