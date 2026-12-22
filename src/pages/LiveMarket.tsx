@@ -17,6 +17,7 @@ import { CandlestickBackground } from "@/components/CandlestickBackground";
 import { Footer } from "@/components/Footer";
 import { DreamGirlChat } from "@/components/DreamGirlChat";
 import { MarketSearch } from "@/components/MarketSearch";
+import { fetchMarketQuotes } from "@/lib/market";
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Filler);
 
@@ -59,6 +60,7 @@ interface KaiaTip {
 }
 
 const LIVE_REFRESH_MS = 1000;
+const HISTORY_REFRESH_MS = 60000;
 const TIP_REFRESH_MS = 300000;
 const MAX_LIVE_POINTS = 600;
 
@@ -147,7 +149,7 @@ const LiveMarket = () => {
       setChartData(prev => buildLiveChartData(data, mode === "live" ? prev : null));
       setLastUpdated(new Date());
     } catch (e: unknown) {
-      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Failed to fetch data");
+      if (!controller.signal.aborted && mode === "initial") setError(e instanceof Error ? e.message : "Failed to fetch data");
     } finally {
       if (chartRequestRef.current === controller) {
         if (mode === "initial") setLoading(false);
@@ -155,6 +157,31 @@ const LiveMarket = () => {
       }
     }
   }, []);
+
+  const fetchLiveQuote = useCallback(async (symbol: string) => {
+    if (!latestChartRef.current) { await fetchChart(symbol, "initial"); return; }
+    if (chartRequestRef.current) return;
+    const controller = new AbortController();
+    chartRequestRef.current = controller;
+    try {
+      const [quote] = await fetchMarketQuotes([symbol], controller.signal);
+      if (controller.signal.aborted || quote?.regularMarketPrice == null) return;
+      setChartData(prev => {
+        if (!prev || prev.symbol !== quote.symbol) return prev;
+        return buildLiveChartData({
+          ...prev,
+          regularMarketPrice: quote.regularMarketPrice!,
+          regularMarketTime: quote.regularMarketTime,
+          previousClose: quote.previousClose ?? prev.previousClose,
+          timestamps: [], closes: [], volumes: [],
+        }, prev);
+      });
+      setLastUpdated(new Date());
+      setError(null);
+    } finally {
+      if (chartRequestRef.current === controller) chartRequestRef.current = null;
+    }
+  }, [fetchChart]);
 
   const fetchTip = useCallback(async (symbol: string, price: number, changePercent: number, currency: string, closes: (number | null)[], volumes: (number | null)[]) => {
     if (!Number.isFinite(price) || price <= 0) return;
@@ -193,15 +220,17 @@ const LiveMarket = () => {
     setChartData(null);
     fetchChart(activeTicker, "initial");
     if (intervalRef.current) clearInterval(intervalRef.current);
-    intervalRef.current = setInterval(() => fetchChart(activeTicker, "live"), LIVE_REFRESH_MS);
+    intervalRef.current = setInterval(() => fetchLiveQuote(activeTicker), LIVE_REFRESH_MS);
+    const historyInterval = setInterval(() => fetchChart(activeTicker, "live"), HISTORY_REFRESH_MS);
     return () => {
+      clearInterval(historyInterval);
       if (intervalRef.current) clearInterval(intervalRef.current);
       chartRequestRef.current?.abort();
       chartRequestRef.current = null;
       tipRequestRef.current?.abort();
       tipRequestRef.current = null;
     };
-  }, [activeTicker, fetchChart]);
+  }, [activeTicker, fetchChart, fetchLiveQuote]);
 
   // Refresh Kaia's tip when chart data updates (throttled)
   useEffect(() => {
@@ -363,7 +392,9 @@ const LiveMarket = () => {
               >
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                   <div>
-                    <div className="text-xs text-muted-foreground font-mono mb-1">{chartData.symbol}</div>
+                    <div className="text-xs text-muted-foreground font-mono mb-1">
+                        {chartData.symbol} | <a className="text-primary underline" href={`https://www.google.com/finance/quote/${encodeURIComponent(chartData.symbol)}`} target="_blank" rel="noreferrer">Google Finance</a>
+                      </div>
                     <div className="text-3xl sm:text-4xl font-bold tracking-tight font-mono">
                       {chartData.currency === "INR" ? "₹" : "$"}{price.toFixed(2)}
                     </div>
@@ -385,7 +416,7 @@ const LiveMarket = () => {
                     {lastUpdated && (
                       <div className="flex items-center gap-1.5 text-muted-foreground">
                         <Clock className="w-3.5 h-3.5" />
-                        <span>{lastUpdated.toLocaleTimeString()}</span>
+                        <span>Checked {lastUpdated.toLocaleTimeString()}{chartData.regularMarketTime ? ` ? Quote ${new Date(chartData.regularMarketTime * 1000).toLocaleTimeString()}` : ""}</span>
                       </div>
                     )}
                   </div>
