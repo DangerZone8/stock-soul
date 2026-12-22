@@ -57,6 +57,21 @@ test("all provider streams normalize to Kaia's SSE format", async () => {
   }
 });
 
+test("Gemini retries a missing configured model with the default", async () => {
+  const urls = [];
+  const fetchMock = mock.method(globalThis, "fetch", async url => {
+    urls.push(String(url));
+    return urls.length === 1 ? new Response(null, { status: 404 })
+      : Response.json({ candidates: [{ content: { parts: [{ text: "Hello" }] } }] });
+  });
+  try {
+    const result = await callModel({ provider: "gemini", system: "Test", messages: [{ role: "user", content: "Hi" }],
+      env: { GEMINI_API_KEY: "test", GEMINI_MODEL: "old-model" } });
+    assert.equal(result, "Hello");
+    assert.match(urls[1], /gemini-3\.8-flash/);
+  } finally { fetchMock.mock.restore(); }
+});
+
 test("Kaia finds symbols and reports missing provider", async () => {
   assert.deepEqual(extractSymbols("Compare AAPL and RELIANCE.NS"), ["RELIANCE.NS", "AAPL"]);
   const request = new Request("http://localhost/api/kaia-chat", { method: "POST", body: JSON.stringify({ mode: "default", messages: [{ role: "user", content: "Hello" }] }) });

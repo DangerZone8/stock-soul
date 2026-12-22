@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 const PROVIDERS = {
   lovable: { label: "Lovable AI", key: "LOVABLE_API_KEY", model: "google/gemini-3-flash-preview", modelEnv: "LOVABLE_MODEL" },
   openai: { label: "OpenAI", key: "OPENAI_API_KEY", model: "gpt-4.1-mini", modelEnv: "OPENAI_MODEL" },
-  gemini: { label: "Google Gemini", key: "GEMINI_API_KEY", model: "gemini-2.5-flash", modelEnv: "GEMINI_MODEL" },
+  gemini: { label: "Google Gemini", key: "GEMINI_API_KEY", model: "gemini-3.8-flash", modelEnv: "GEMINI_MODEL" },
   anthropic: { label: "Anthropic Claude", key: "ANTHROPIC_API_KEY", model: "claude-sonnet-4-5-20250929", modelEnv: "ANTHROPIC_MODEL" },
 };
 
@@ -128,11 +128,17 @@ export async function callModel({ provider, system, messages, file, stream = fal
     url = provider === "lovable" ? "https://ai.gateway.lovable.dev/v1/chat/completions" : "https://api.openai.com/v1/chat/completions";
     headers = { Authorization: `Bearer ${env[config.key]}` };
   }
-  const response = await fetch(url, {
+  const options = {
     method: "POST", headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(providerBody(provider, model, system, messages, attachment, stream)),
     signal: AbortSignal.timeout(90000),
-  });
+  };
+  let response = await fetch(url, options);
+  if (provider === "gemini" && response.status === 404 && model !== config.model) {
+    await response.body?.cancel();
+    const fallbackUrl = `https://generativelanguage.googleapis.com/v1beta/models/${config.model}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
+    response = await fetch(fallbackUrl, options);
+  }
   if (!response.ok) throw new Error(`AI provider returned ${response.status}`);
   if (stream) {
     if (!response.body) throw new Error("AI provider returned an empty response");
