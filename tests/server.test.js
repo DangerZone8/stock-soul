@@ -28,6 +28,8 @@ test("charts, batch quotes and search share the market adapter", async () => {
 });
 
 test("provider selection uses configured keys and respects preferences", () => {
+  assert.deepEqual(availableProviders({ GOOGLE_GENERATIVE_AI_API_KEY: "test" }).map(p => p.id), ["gemini"]);
+  assert.deepEqual(availableProviders({ GOOGLE_API_KEY: "test" }).map(p => p.id), ["gemini"]);
   const env = { OPENAI_API_KEY: "test", GEMINI_API_KEY: "test", AI_DEFAULT_PROVIDER: "gemini" };
   assert.deepEqual(availableProviders(env).map(p => p.id), ["openai", "gemini"]);
   assert.equal(selectProvider("auto", env), "gemini");

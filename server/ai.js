@@ -7,8 +7,15 @@ const PROVIDERS = {
   anthropic: { label: "Anthropic Claude", key: "ANTHROPIC_API_KEY", model: "claude-sonnet-4-5-20250929", modelEnv: "ANTHROPIC_MODEL" },
 };
 
+function providerKey(provider, env) {
+  const names = provider === "gemini"
+    ? ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY"]
+    : [PROVIDERS[provider].key];
+  return names.map(name => env[name]?.trim()).find(Boolean);
+}
+
 export function availableProviders(env = process.env) {
-  return Object.entries(PROVIDERS).filter(([, p]) => Boolean(env[p.key]))
+  return Object.entries(PROVIDERS).filter(([id]) => Boolean(providerKey(id, env)))
     .map(([id, p]) => ({ id, label: p.label }));
 }
 
@@ -107,13 +114,13 @@ function normalizeStream(body, provider) {
 
 export async function callModel({ provider, system, messages, file, stream = false, env = process.env }) {
   const config = PROVIDERS[provider];
-  if (!config || !env[config.key]) throw new Error("AI provider is not configured");
+  if (!config || !providerKey(provider, env)) throw new Error("AI provider is not configured");
   const model = env[config.modelEnv] || config.model;
   const attachment = parseFile(file);
   let url, headers;
   if (provider === "gemini") {
     url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
-    headers = { "x-goog-api-key": env[config.key] };
+    headers = { "x-goog-api-key": providerKey(provider, env) };
   } else if (provider === "anthropic") {
     url = "https://api.anthropic.com/v1/messages";
     headers = { "x-api-key": env[config.key], "anthropic-version": "2023-06-01" };

@@ -20,7 +20,7 @@ Kaia offers the providers that have a key configured. Chat streams responses and
 | --- | --- | --- |
 | Lovable AI | `LOVABLE_API_KEY` | `LOVABLE_MODEL` |
 | OpenAI | `OPENAI_API_KEY` | `OPENAI_MODEL` |
-| Google Gemini | `GEMINI_API_KEY` | `GEMINI_MODEL` |
+| Google Gemini | `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` or `GOOGLE_API_KEY` | `GEMINI_MODEL` |
 | Anthropic Claude | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` |
 
 Set `AI_DEFAULT_PROVIDER` to `lovable`, `openai`, `gemini` or `anthropic` to choose the initial chat provider. Set `AI_TIP_PROVIDER` to choose the provider used for market analysis. Without these settings, the first configured provider is used. Model availability depends on your provider account. API calls may incur provider charges.
