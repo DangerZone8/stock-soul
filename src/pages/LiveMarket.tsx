@@ -51,6 +51,9 @@ interface KaiaTip {
   target?: number;
   move_reason: string;
   take: string;
+  price_action?: string;
+  news_impact?: string;
+  sentiment_reason?: string;
   headlines?: string[];
 }
 
@@ -465,6 +468,9 @@ const LiveMarket = () => {
                       </div>
                     )}
                     <p className="text-sm text-foreground leading-relaxed">{tip.take}</p>
+                    {[["Price action", tip.price_action], ["News impact", tip.news_impact], ["Sentiment reasoning", tip.sentiment_reason]].map(([label, value]) => value && (
+                      <div key={label} className="text-xs text-muted-foreground"><span className="font-semibold text-foreground">{label} </span>{value}</div>
+                    ))}
                     <div className="text-xs text-muted-foreground border-t border-border/30 pt-2">
                       <span className="font-semibold text-foreground">Why it's moving: </span>{tip.move_reason}
                     </div>

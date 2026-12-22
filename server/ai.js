@@ -139,6 +139,12 @@ export async function callModel({ provider, system, messages, file, stream = fal
     const fallbackUrl = `https://generativelanguage.googleapis.com/v1beta/models/${config.model}:${stream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
     response = await fetch(fallbackUrl, options);
   }
+  if (response.status === 429) {
+    const detail = await response.json().catch(() => ({}));
+    if (detail.error?.code === "insufficient_quota") throw new Error("OpenAI API quota exhausted. Check your API billing and usage limits.");
+    const retry = response.headers.get("retry-after");
+    throw new Error(`AI rate limit reached. ${retry && /^\d+$/.test(retry) ? `Try again in ${retry} seconds.` : "Please try again shortly."}`);
+  }
   if (!response.ok) throw new Error(`AI provider returned ${response.status}`);
   if (stream) {
     if (!response.body) throw new Error("AI provider returned an empty response");
