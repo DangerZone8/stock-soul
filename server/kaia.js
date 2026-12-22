@@ -25,10 +25,10 @@ export function extractSymbols(text) {
   return [...found].slice(0, 5);
 }
 
-async function headlines(query) {
+async function headlines(query, timeout = 1200) {
   try {
     const params = new URLSearchParams({ q: query.slice(0, 100), hl: "en-US", gl: "US", ceid: "US:en" });
-    const response = await fetch(`https://news.google.com/rss/search?${params}`, { signal: AbortSignal.timeout(1200) });
+    const response = await fetch(`https://news.google.com/rss/search?${params}`, { signal: AbortSignal.timeout(timeout) });
     if (!response.ok) return [];
     const xml = await response.text();
     return [...xml.matchAll(/<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g)].slice(0, 5)
@@ -123,33 +123,20 @@ export async function handleTip(request, env = process.env) {
   const symbol = normalizeSymbol(body.symbol);
   if (!symbol || !Number.isFinite(body.price) || body.price <= 0) return Response.json({ error: "Invalid quote" }, { status: 400 });
   const tech = technicals(body.closes, body.volumes);
-  const fallback = (reason = "No AI provider is configured.") => {
-    const change = Number.isFinite(body.changePercent) ? ` The quoted change is ${body.changePercent.toFixed(2)}%.` : "";
-    const trend = tech?.sma10 != null ? ` The 10-bar average is ${tech.sma10}.` : "";
-    return Response.json({ action: "hold", confidence: "low", sentiment: "neutral", entry: null, stop: null, target: null,
-      move_reason: `${reason} This summary uses the supplied chart.`,
-      take: `${symbol} is quoted at ${body.price}.${change}${trend} There is insufficient evidence for a directional call.`,
-      price_action: `${change}${trend}`.trim() || "Insufficient chart data.", news_impact: "News impact could not be assessed.",
-      sentiment_reason: "Neutral until more evidence is available.", headlines: [], technicals: tech });
-  };
-  const provider = selectProvider("auto", env, true);
-  if (!provider) return fallback();
-  const news = await headlines(`${symbol} stock`);
-  const system = "You are Kaia, an educational market analyst. Use only supplied data. Explain the decision using price change, chart indicators and relevant headlines. Distinguish observed facts from inferred sentiment. State when news or evidence is missing. Avoid personalized investment advice. Return a JSON object with action (strong_buy, buy, hold, sell, or strong_sell), confidence (high, medium, or low), sentiment (bullish, neutral, or bearish), entry, stop, target (numbers or null), move_reason, take, price_action, news_impact, and sentiment_reason (strings). Use null for unsupported price levels.";
-  const messages = [{ role: "user", content: JSON.stringify({ symbol, price: body.price, currency: String(body.currency || "USD").slice(0, 8), changePercent: body.changePercent, technicals: tech, headlines: news }) }];
-  try {
-    const result = await callModel({ provider, system, messages, env });
-    const json = JSON.parse(result.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
-    if (!["strong_buy", "buy", "hold", "sell", "strong_sell"].includes(json.action)) throw new Error("Invalid AI response");
-    return Response.json({ action: json.action, confidence: ["high", "medium", "low"].includes(json.confidence) ? json.confidence : "low",
-      sentiment: ["bullish", "neutral", "bearish"].includes(json.sentiment) ? json.sentiment : "neutral",
-      entry: Number.isFinite(json.entry) ? json.entry : null, stop: Number.isFinite(json.stop) ? json.stop : null,
-      target: Number.isFinite(json.target) ? json.target : null, move_reason: String(json.move_reason || "").slice(0, 600),
-      take: String(json.take || "").slice(0, 1000), price_action: String(json.price_action || "").slice(0, 600),
-      news_impact: String(json.news_impact || (news.length ? "No news interpretation returned." : "No recent headlines retrieved.")).slice(0, 600),
-      sentiment_reason: String(json.sentiment_reason || "").slice(0, 600), headlines: news, technicals: tech });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "AI analysis is unavailable.";
-    return fallback(message.startsWith("AI rate limit") || message.startsWith("OpenAI API quota") ? message : "AI analysis is unavailable.");
-  }
+  const news = await headlines(`${symbol} market`, 4000);
+  const change = Number.isFinite(body.changePercent) ? body.changePercent : null;
+  const positive = news.filter(h => /\b(beat|beats|growth|surge|surges|rally|rises|gains|approval|record)\b/i.test(h)).length;
+  const negative = news.filter(h => /\b(miss|misses|fall|falls|drops|decline|loss|lawsuit|slump|cut)\b/i.test(h)).length;
+  const sentiment = positive > negative ? "bullish" : negative > positive ? "bearish" : "neutral";
+  const direction = sentiment === "bullish" ? "positive" : sentiment === "bearish" ? "negative" : "mixed or unclear";
+  const currency = String(body.currency || "USD").slice(0, 8);
+  const priceAction = change == null ? "Price change is unavailable." : `The quoted change is ${change.toFixed(2)}%.`;
+  const trend = tech?.sma10 != null ? ` The 10-bar average is ${tech.sma10}.` : "";
+  return Response.json({
+    action: "hold", confidence: "low", sentiment, source: "news-and-chart", entry: null, stop: null, target: null,
+    take: `${symbol} is quoted at ${body.price} ${currency}. ${priceAction}${trend} ${news[0] ? `Recent headline: ${news[0]}.` : "No recent headlines were retrieved."}`,
+    move_reason: news.length ? `Google News headline: ${news[0]}` : "No recent Google News headlines were retrieved.",
+    price_action: `${priceAction}${trend}`, news_impact: news.length ? "Review the headlines for possible catalysts. Their effect on the price is unconfirmed." : "News impact is unavailable.",
+    sentiment_reason: `Headline wording is ${direction} (${positive} positive, ${negative} negative keyword matches). This is a basic estimate.`, headlines: news, technicals: tech,
+  });
 }

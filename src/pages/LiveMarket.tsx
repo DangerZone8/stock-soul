@@ -43,6 +43,7 @@ interface ChartData {
 }
 
 interface KaiaTip {
+  source?: string;
   action: "strong_buy" | "buy" | "hold" | "sell" | "strong_sell";
   confidence?: "high" | "medium" | "low";
   sentiment: "bullish" | "neutral" | "bearish";
@@ -436,7 +437,7 @@ const LiveMarket = () => {
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase border ${actionStyles[tip.action] || actionStyles.hold}`}>
-                        {actionLabels[tip.action] || tip.action}
+                        {tip.source === "news-and-chart" ? "Market summary" : actionLabels[tip.action] || tip.action}
                       </span>
                       {tip.confidence && (
                         <span className={`px-3 py-1 rounded-full text-xs font-medium border capitalize ${
@@ -479,6 +480,7 @@ const LiveMarket = () => {
                         <div className="flex items-center gap-1.5 text-xs font-mono text-muted-foreground mb-2">
                           <Newspaper className="w-3 h-3" /> Latest headlines
                         </div>
+                        <a className="text-xs text-primary underline" href={`https://news.google.com/search?q=${encodeURIComponent(`${chartData.symbol} market`)}`} target="_blank" rel="noreferrer">View on Google News</a>
                         <ul className="space-y-1">
                           {tip.headlines.slice(0, 4).map((h, i) => (
                             <li key={i} className="text-xs text-muted-foreground leading-relaxed">• {h}</li>
