@@ -112,3 +112,18 @@ test("Flirty chat responds to flirt requests without a provider", async () => {
     assert.equal(fetchMock.mock.callCount(), 0);
   } finally { fetchMock.mock.restore(); }
 });
+
+test("Kaia signals require agreement between trend and headlines", async () => {
+  for (const [price, closes, changePercent, headline, expected] of [
+    [110, Array(10).fill(100), 10, "Company beats estimates", "buy"],
+    [90, Array(10).fill(100), -10, "Company misses estimates", "sell"],
+    [110, Array(10).fill(100), 10, "Company misses estimates", "hold"],
+  ]) {
+    const fetchMock = mock.method(globalThis, "fetch", async () => new Response(`<rss><item><title>${headline}</title></item></rss>`));
+    try {
+      const request = new Request("http://localhost/api/kaia-tip", { method: "POST", body: JSON.stringify({ symbol: "AAPL", price, closes, changePercent }) });
+      const result = await (await handleTip(request, {})).json();
+      assert.equal(result.action, expected);
+    } finally { fetchMock.mock.restore(); }
+  }
+});
