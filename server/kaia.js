@@ -189,18 +189,28 @@ export async function handleTip(request, env = process.env) {
   const currency = String(body.currency || "USD").slice(0, 8);
   const priceAction = change == null ? "Price change is unavailable." : `The quoted change is ${change.toFixed(2)}%.`;
   const trend = tech?.sma10 != null ? ` The 10-bar average is ${tech.sma10}.` : "";
-  // Educational signal requires price trend and headline sentiment to agree.
-  const aboveAverage = tech?.sma10 != null && body.price > tech.sma10;
-  const belowAverage = tech?.sma10 != null && body.price < tech.sma10;
-  const action = aboveAverage && change > 0 && sentiment === "bullish" ? "buy"
-    : belowAverage && change < 0 && sentiment === "bearish" ? "sell" : "hold";
-  const confidence = action === "hold" ? "low" : "medium";
-  const signalReason = action === "hold"
-    ? "The available trend and headline signals do not clearly agree."
-    : "Price, the 10-bar average and headline sentiment point in the same direction.";
+  // Combine trend, quoted change and headline sentiment into an educational score.
+  const factors = [];
+  const vote = (value, threshold) => value > threshold ? 1 : value < -threshold ? -1 : 0;
+  if (tech?.sma10 != null) {
+    const distance = (body.price / tech.sma10 - 1) * 100;
+    factors.push({ label: `Price is ${distance.toFixed(2)}% from its 10-bar average.`, points: 2 * vote(distance, 0.15) });
+  }
+  if (tech?.sma10 != null && tech.sma30 != null) {
+    const distance = (tech.sma10 / tech.sma30 - 1) * 100;
+    factors.push({ label: `The 10-bar average is ${distance.toFixed(2)}% from the 30-bar average.`, points: vote(distance, 0.1) });
+  }
+  if (change != null) factors.push({ label: priceAction, points: vote(change, 0.25) });
+  if (sentiment !== "neutral") factors.push({ label: `Headline wording is ${sentiment}.`, points: sentiment === "bullish" ? 1 : -1 });
+  const score = factors.reduce((sum, factor) => sum + factor.points, 0);
+  const action = tech?.sma10 != null && score >= 3 ? "buy" : tech?.sma10 != null && score <= -3 ? "sell" : "hold";
+  const confidence = action !== "hold" && Math.abs(score) >= 4 && factors.length >= 3 ? "medium" : "low";
+  const signalReason = action === "hold" ? "The available evidence is mixed or too limited for a directional signal."
+    : `The combined evidence suggests a ${action} signal.`;
+  const evidence = factors.map(factor => factor.label).join(" ");
   return Response.json({
     action, confidence, sentiment, source: "news-and-chart", entry: null, stop: null, target: null,
-    take: `${symbol} is quoted at ${body.price} ${currency}. ${priceAction}${trend} ${signalReason} This is a basic educational signal. ${news[0] ? `Recent headline: ${news[0]}.` : "No recent headlines were retrieved."}`,
+    take: `${symbol} is quoted at ${body.price} ${currency}. ${priceAction}${trend} ${signalReason} ${evidence} This is a basic educational signal. ${news[0] ? `Recent headline: ${news[0]}.` : "No recent headlines were retrieved."}`,
     move_reason: news.length ? `Google News headline: ${news[0]}` : "No recent Google News headlines were retrieved.",
     price_action: `${priceAction}${trend}`, news_impact: news.length ? "Review the headlines for possible catalysts. Their effect on the price is unconfirmed." : "News impact is unavailable.",
     sentiment_reason: `Headline wording is ${direction} (${positive} positive, ${negative} negative keyword matches). This is a basic estimate.`, headlines: news, technicals: tech,
