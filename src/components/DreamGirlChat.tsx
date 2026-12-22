@@ -19,7 +19,7 @@ interface UploadedFile {
   dataUrl: string;
 }
 
-interface AiProvider { id: string; label: string; }
+
 
 const INITIAL_MESSAGES: Message[] = [
   {
@@ -46,28 +46,11 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
   });
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
-  const [mode, setMode] = useState<KaiaMode>(null);
-  const [providers, setProviders] = useState<AiProvider[]>([]);
-  const [provider, setProvider] = useState("");
-  const [providersLoaded, setProvidersLoaded] = useState(false);
+  const [mode, setMode] = useState<KaiaMode>("default");
   const [attachedFile, setAttachedFile] = useState<UploadedFile | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/ai-providers", { signal: controller.signal })
-      .then(response => { if (!response.ok) throw new Error("Unavailable"); return response.json(); })
-      .then(data => {
-        if (controller.signal.aborted) return;
-        setProviders(Array.isArray(data.providers) ? data.providers : []);
-        setProvider(data.defaultProvider || "");
-      })
-      .catch(() => {})
-      .finally(() => { if (!controller.signal.aborted) setProvidersLoaded(true); });
-    return () => controller.abort();
-  }, []);
 
   // Persist messages globally so Kaia remembers across tabs/pages
   useEffect(() => {
@@ -173,7 +156,7 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
     try {
       const chatUrl = "/api/kaia-chat";
 
-      const body: any = { messages: apiMessages, mode, context, portfolio, provider };
+      const body: any = { messages: apiMessages, mode, context, portfolio };
       if (fileInfo) {
         body.file = {
           name: fileInfo.name,
@@ -257,7 +240,7 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
       console.error("Kaia chat error:", e);
       toast({
         title: "Kaia is unavailable",
-        description: e.message || "Could not reach AI. Try again.",
+        description: e.message || "Could not reach Kaia. Try again.",
         variant: "destructive",
       });
       setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
@@ -293,19 +276,12 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
 
       {/* Mode Toggle */}
       <div className="px-3 sm:px-4 pt-3 pb-1">
-        {providers.length > 0 ? (
-          <label className="flex items-center gap-2 text-xs text-muted-foreground mb-2">
-            AI provider
-            <select value={provider} onChange={e => setProvider(e.target.value)} disabled={isTyping}
-              className="rounded-md bg-background border border-border px-2 py-1 text-foreground">
-              {providers.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-          </label>
-        ) : providersLoaded && <p className="text-xs text-muted-foreground mb-2">AI is unavailable until a provider is configured.</p>}
         <div className="flex items-center gap-1 p-1 rounded-xl bg-muted/50 border border-border/30">
           {modes.map((m) => (
             <button
               key={m.key}
+              aria-pressed={mode === m.key}
+              disabled={isTyping}
               onClick={() => handleModeChange(m.key)}
               className={`flex-1 px-2 py-2.5 sm:py-2 rounded-lg text-xs font-mono transition-all ${
                 mode === m.key
@@ -416,14 +392,14 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
           />
           <button
             type="submit"
-            disabled={(!input.trim() && !attachedFile) || isTyping || !mode || !provider}
+            disabled={(!input.trim() && !attachedFile) || isTyping || !mode}
             className="btn-terminal px-4 disabled:opacity-30 disabled:cursor-not-allowed min-w-[44px] min-h-[44px] flex items-center justify-center"
           >
             <Send className="w-5 h-5" strokeWidth={1.5} />
           </button>
         </form>
         <p className="text-[10px] text-muted-foreground mt-2 text-center font-mono">
-          Powered by AI • Kaia is loyal to Rudra 💚
+          Local market assistant • Kaia is loyal to Rudra 💚
         </p>
       </div>
     </div>

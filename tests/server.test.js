@@ -72,10 +72,18 @@ test("Gemini retries a missing configured model with the default", async () => {
   } finally { fetchMock.mock.restore(); }
 });
 
-test("Kaia finds symbols and reports missing provider", async () => {
+test("Kaia finds symbols and responds without a provider", async () => {
   assert.deepEqual(extractSymbols("Compare AAPL and RELIANCE.NS"), ["RELIANCE.NS", "AAPL"]);
-  const request = new Request("http://localhost/api/kaia-chat", { method: "POST", body: JSON.stringify({ mode: "default", messages: [{ role: "user", content: "Hello" }] }) });
-  assert.equal((await handleChat(request, {})).status, 503);
+  for (const mode of ["default", "flirty", "savage"]) {
+    const request = new Request("http://localhost/api/kaia-chat", { method: "POST", body: JSON.stringify({ mode, messages: [{ role: "user", content: "Hello" }] }) });
+    const response = await handleChat(request, {});
+    assert.equal(response.status, 200);
+    const stream = await response.text();
+    assert.match(stream, /ticker/);
+    assert.ok(stream.includes("data: [DONE]"));
+    if (mode === "flirty") assert.match(stream, /Hey, you/);
+    if (mode === "savage") assert.match(stream, /cut to the numbers/);
+  }
 });
 
 test("tip validates input and returns structured provider output", async () => {

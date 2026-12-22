@@ -1,4 +1,4 @@
-import { availableProviders, selectProvider, callModel } from "./ai.js";
+import { availableProviders, selectProvider } from "./ai.js";
 import { getChart, normalizeSymbol } from "./market.js";
 
 const NAMES = {
@@ -40,11 +40,36 @@ function quickContext(promise, fallback) {
   return Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(fallback), 1500))]);
 }
 
-const PERSONA = {
-  default: "Be warm, professional, concise, and helpful.",
-  flirty: "Be playful, affectionate and supportive, keeping the conversation respectful and appropriate. If asked for a romantic commitment, politely say you are loyal to Rudra.",
-  savage: "Be witty and direct with light, playful banter. Avoid personal abuse.",
-};
+const PERSONA = { default: true, flirty: true, savage: true };
+
+function localReply(mode, text, quotes, news, file) {
+  let reply;
+  const valid = quotes.filter(Boolean);
+  if (valid.length) {
+    reply = valid.map(q => {
+      const change = Number.isFinite(q.previousClose) && q.previousClose > 0
+        ? ((q.price / q.previousClose - 1) * 100).toFixed(2) : null;
+      return `**${q.symbol}** ? ${q.price} ${q.currency || ""}${change !== null ? ` (${change > 0 ? "+" : ""}${change}% vs previous close)` : ""}. [Yahoo Finance](https://finance.yahoo.com/quote/${encodeURIComponent(q.symbol)}/)`;
+    }).join("\n\n");
+    reply += "\n\nQuotes may be delayed. A price change alone cannot establish its cause or predict the next move.";
+  } else if (extractSymbols(text).length) {
+    reply = "I couldn't retrieve a current quote for that ticker. Try again shortly or check its symbol.";
+  } else if (/\b(profile|portfolio|balance)\b/i.test(text)) {
+    reply = "Open Stock Investor and its Profile tab to view your virtual portfolio and credits.";
+  } else if (/\b(hi|hello|hey|kaia)\b/i.test(text)) {
+    reply = "I'm Kaia. Ask me for a ticker quote, recent headlines, or help understanding a market term.";
+  } else if (/\b(rsi|relative strength index)\b/i.test(text)) {
+    reply = "RSI measures recent price momentum on a 0 to 100 scale. Readings above 70 or below 30 can suggest stretched momentum, though trends can persist.";
+  } else if (/\b(sma|moving average)\b/i.test(text)) {
+    reply = "A simple moving average is the average closing price over a set number of bars. It smooths short-term fluctuations and can help describe a trend.";
+  } else {
+    reply = "I can look up ticker quotes and recent headlines or explain basic market terms such as RSI and moving averages. Try AAPL price or latest BTC news.";
+  }
+  if (news.length) reply += "\n\n**Google News headlines**\n" + news.map(n => "- " + n).join("\n");
+  else if (/\b(news|headlines|latest)\b/i.test(text)) reply += "\n\nNo recent headlines could be retrieved.";
+  if (file) reply += "\n\nAttachments aren't analyzed in local chat mode. Paste the relevant text or ticker instead.";
+  return ({ default: "", flirty: "Hey, you \u{1F49A} ", savage: "Let's cut to the numbers. " })[mode] + reply;
+}
 
 export function handleProviders(request, env = process.env) {
   if (request.method !== "GET") return Response.json({ error: "Method not allowed" }, { status: 405 });
@@ -62,8 +87,6 @@ export async function handleChat(request, env = process.env) {
     .slice(-20).map(m => ({ role: m.role, content: m.content.slice(0, 2000) }));
   while (messages[0]?.role === "assistant") messages.shift();
   if (!messages.length || messages.at(-1).role !== "user") return Response.json({ error: "A user message is required" }, { status: 400 });
-  const provider = selectProvider(body.provider || "auto", env);
-  if (!provider) return Response.json({ error: "No configured AI provider is available" }, { status: 503 });
   const text = messages.at(-1).content;
   let symbols = extractSymbols(text);
   if (!symbols.length && /\b(watchlist|market update|how.*market|what.*watching)\b/i.test(text)) symbols = ["NVDA", "AAPL", "TSLA", "BTC-USD"];
@@ -71,28 +94,16 @@ export async function handleChat(request, env = process.env) {
     quickContext(Promise.all(symbols.map(async symbol => {
       try {
         const chart = await getChart(symbol, "1d", "2d");
-        return { symbol: chart.symbol, price: chart.regularMarketPrice, currency: chart.currency, previousClose: chart.previousClose, time: chart.regularMarketTime };
+        return { symbol: chart.symbol, price: chart.regularMarketPrice, currency: chart.currency, previousClose: chart.previousClose };
       } catch { return null; }
     })), []),
-    /\b(news|headlines|latest|recent|today)\b/i.test(text) ? headlines(text) : Promise.resolve([]),
+    /\b(news|headlines|latest|recent|today)\b/i.test(text) ? headlines(symbols.length ? symbols.join(" ") : text) : Promise.resolve([]),
   ]);
-  const system = [
-    `You are Kaia, the AI trading companion in Stock Empire, created for Rudra Shailendra. ${PERSONA[body.mode]}`,
-    `Current date: ${new Date().toISOString().slice(0, 10)}.`,
-    "Use only the supplied market data for current prices. If data is unavailable, say so. Prices can be delayed. Cite the Yahoo Finance quote page for a ticker when relevant. Do not claim to browse or know current events without supplied sources. Explain uncertainty and risks. This app includes a virtual trading simulator. Provide educational analysis and avoid personalized investment instructions.",
-    "When sufficient data is available, a short Kaia's Call may summarize the evidence as strong buy, buy, hold, sell, or strong sell. Explain the reasoning and limitations. For profile or portfolio navigation, direct users to Stock Investor and its Profile tab.",
-    body.context === "investor" ? "The user is in the virtual trading simulator. Call balances credits." : "",
-    quotes.some(Boolean) ? `Market data: ${JSON.stringify(quotes.filter(Boolean))}` : "No current market data was retrieved.",
-    news.length ? `Recent headlines: ${JSON.stringify(news)}` : "",
-    typeof body.portfolio === "string" ? `User-provided portfolio context: ${body.portfolio.slice(0, 2000)}` : "",
-  ].filter(Boolean).join("\n\n");
-  try {
-    const stream = await callModel({ provider, system, messages, file: body.file, stream: true, env });
-    return new Response(stream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" } });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "AI is unavailable";
-    return Response.json({ error: message }, { status: message.includes("rate limit") || message.includes("quota") ? 429 : 502 });
-  }
+  const reply = localReply(body.mode, text, quotes, news, body.file);
+  const event = JSON.stringify({ choices: [{ delta: { content: reply } }] });
+  return new Response(`data: ${event}\n\ndata: [DONE]\n\n`, {
+    headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" },
+  });
 }
 
 function technicals(closes, volumes) {
