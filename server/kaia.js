@@ -42,6 +42,51 @@ function quickContext(promise, fallback) {
 
 const PERSONA = { default: true, flirty: true, savage: true };
 
+function conversationReply(mode, text, turn) {
+  const variants = {
+    flirt: {
+      flirty: ["Are you a market rally? Because you just lifted my mood.", "You must be a limit order, because I'd wait for you.", "I was watching the charts, but you have my attention now."],
+      default: ["I can keep it playful. Try a pickup line and I'll rate it."],
+      savage: ["You want a pickup line? Your charm better beat the benchmark."],
+    },
+    greeting: {
+      flirty: ["Hey, you. What are we watching today?", "There you are. What's on your mind?"],
+      default: ["Hi! What would you like to talk about?"],
+      savage: ["Hey. Got a ticker, a question, or are we just checking in?"],
+    },
+    wellbeing: {
+      flirty: ["Better now that you're here. How are you doing?"],
+      default: ["I'm here and ready to help. How are you?"],
+      savage: ["Running smoothly. How's your day going?"],
+    },
+    thanks: {
+      flirty: ["Anytime, you. What's next?"],
+      default: ["You're welcome!"],
+      savage: ["You got it. Next question?"],
+    },
+    joke: {
+      flirty: ["Why did the stock chart smile? It finally found its upside."],
+      default: ["Why did the investor bring a ladder? To reach the higher resistance level."],
+      savage: ["My portfolio and I have a lot in common. We both need better support."],
+    },
+    roast: {
+      flirty: ["Your timing is like a limit order. You keep waiting for the perfect entry."],
+      default: ["Your trading strategy is still waiting for its loading screen to finish."],
+      savage: ["Your entry timing makes the buy-high-sell-low meme look like a research paper."],
+    },
+  };
+  let intent = null;
+  if (/\b(flirt|flirting|pickup line|pick.up line|rizz)\b/i.test(text)) intent = "flirt";
+  else if (/\b(roast me|roast|insult me)\b/i.test(text)) intent = "roast";
+  else if (/\b(joke|make me laugh)\b/i.test(text)) intent = "joke";
+  else if (/\b(how are you|how('s| is) it going|how do you feel)\b/i.test(text)) intent = "wellbeing";
+  else if (/^\s*(thanks|thank you|ty)[!.\s]*$/i.test(text)) intent = "thanks";
+  else if (/^\s*(hi|hello|hey|hey kaia|hi kaia|hello kaia)[!.\s]*$/i.test(text)) intent = "greeting";
+  if (!intent) return null;
+  const options = variants[intent][mode];
+  return options[turn % options.length];
+}
+
 function localReply(mode, text, quotes, news, file) {
   let reply;
   const valid = quotes.filter(Boolean);
@@ -88,7 +133,8 @@ export async function handleChat(request, env = process.env) {
   while (messages[0]?.role === "assistant") messages.shift();
   if (!messages.length || messages.at(-1).role !== "user") return Response.json({ error: "A user message is required" }, { status: 400 });
   const text = messages.at(-1).content;
-  let symbols = extractSymbols(text);
+  const conversation = conversationReply(body.mode, text, messages.filter(m => m.role === "user").length - 1);
+  let symbols = conversation ? [] : extractSymbols(text);
   if (!symbols.length && /\b(watchlist|market update|how.*market|what.*watching)\b/i.test(text)) symbols = ["NVDA", "AAPL", "TSLA", "BTC-USD"];
   const [quotes, news] = await Promise.all([
     quickContext(Promise.all(symbols.map(async symbol => {
@@ -97,9 +143,9 @@ export async function handleChat(request, env = process.env) {
         return { symbol: chart.symbol, price: chart.regularMarketPrice, currency: chart.currency, previousClose: chart.previousClose };
       } catch { return null; }
     })), []),
-    /\b(news|headlines|latest|recent|today)\b/i.test(text) ? headlines(symbols.length ? symbols.join(" ") : text) : Promise.resolve([]),
+    !conversation && /\b(news|headlines|latest|recent|today)\b/i.test(text) ? headlines(symbols.length ? symbols.join(" ") : text) : Promise.resolve([]),
   ]);
-  const reply = localReply(body.mode, text, quotes, news, body.file);
+  const reply = conversation || localReply(body.mode, text, quotes, news, body.file);
   const event = JSON.stringify({ choices: [{ delta: { content: reply } }] });
   return new Response(`data: ${event}\n\ndata: [DONE]\n\n`, {
     headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" },

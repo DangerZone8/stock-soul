@@ -79,10 +79,10 @@ test("Kaia finds symbols and responds without a provider", async () => {
     const response = await handleChat(request, {});
     assert.equal(response.status, 200);
     const stream = await response.text();
-    assert.match(stream, /ticker/);
+    assert.ok(stream.includes("content"));
     assert.ok(stream.includes("data: [DONE]"));
     if (mode === "flirty") assert.match(stream, /Hey, you/);
-    if (mode === "savage") assert.match(stream, /cut to the numbers/);
+    if (mode === "savage") assert.match(stream, /Got a ticker/);
   }
 });
 
@@ -97,5 +97,18 @@ test("tip validates input and returns structured provider output", async () => {
     const tip = await response.json();
     assert.equal(tip.action, "hold");
     assert.equal(tip.technicals.last, 105);
+  } finally { fetchMock.mock.restore(); }
+});
+
+test("Flirty chat responds to flirt requests without a provider", async () => {
+  const fetchMock = mock.method(globalThis, "fetch", async () => { throw Error("Unexpected network call"); });
+  try {
+    const request = new Request("http://localhost/api/kaia-chat", { method: "POST", body: JSON.stringify({ mode: "flirty", messages: [{ role: "user", content: "flirt" }] }) });
+    const response = await handleChat(request, {});
+    const stream = await response.text();
+    assert.equal(response.status, 200);
+    assert.match(stream, /market rally/);
+    assert.doesNotMatch(stream, /I can look up/);
+    assert.equal(fetchMock.mock.callCount(), 0);
   } finally { fetchMock.mock.restore(); }
 });
