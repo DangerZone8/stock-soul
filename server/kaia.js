@@ -123,11 +123,11 @@ export async function handleTip(request, env = process.env) {
   const symbol = normalizeSymbol(body.symbol);
   if (!symbol || !Number.isFinite(body.price) || body.price <= 0) return Response.json({ error: "Invalid quote" }, { status: 400 });
   const tech = technicals(body.closes, body.volumes);
-  const fallback = () => {
+  const fallback = (reason = "No AI provider is configured.") => {
     const change = Number.isFinite(body.changePercent) ? ` The quoted change is ${body.changePercent.toFixed(2)}%.` : "";
     const trend = tech?.sma10 != null ? ` The 10-bar average is ${tech.sma10}.` : "";
     return Response.json({ action: "hold", confidence: "low", sentiment: "neutral", entry: null, stop: null, target: null,
-      move_reason: "AI analysis is unavailable; this summary uses the supplied chart.",
+      move_reason: `${reason} This summary uses the supplied chart.`,
       take: `${symbol} is quoted at ${body.price}.${change}${trend} There is insufficient evidence for a directional call.`,
       price_action: `${change}${trend}`.trim() || "Insufficient chart data.", news_impact: "News impact could not be assessed.",
       sentiment_reason: "Neutral until more evidence is available.", headlines: [], technicals: tech });
@@ -148,5 +148,8 @@ export async function handleTip(request, env = process.env) {
       take: String(json.take || "").slice(0, 1000), price_action: String(json.price_action || "").slice(0, 600),
       news_impact: String(json.news_impact || (news.length ? "No news interpretation returned." : "No recent headlines retrieved.")).slice(0, 600),
       sentiment_reason: String(json.sentiment_reason || "").slice(0, 600), headlines: news, technicals: tech });
-  } catch { return fallback(); }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "AI analysis is unavailable.";
+    return fallback(message.startsWith("AI rate limit") || message.startsWith("OpenAI API quota") ? message : "AI analysis is unavailable.");
+  }
 }

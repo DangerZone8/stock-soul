@@ -472,7 +472,7 @@ const LiveMarket = () => {
                       <div key={label} className="text-xs text-muted-foreground"><span className="font-semibold text-foreground">{label} </span>{value}</div>
                     ))}
                     <div className="text-xs text-muted-foreground border-t border-border/30 pt-2">
-                      <span className="font-semibold text-foreground">Why it's moving: </span>{tip.move_reason}
+                      <span className="font-semibold text-foreground">Decision context </span>{tip.move_reason}
                     </div>
                     {tip.headlines && tip.headlines.length > 0 && (
                       <div className="pt-2 border-t border-border/30">
