@@ -28,12 +28,16 @@ export function extractSymbols(text) {
 async function headlines(query) {
   try {
     const params = new URLSearchParams({ q: query.slice(0, 100), hl: "en-US", gl: "US", ceid: "US:en" });
-    const response = await fetch(`https://news.google.com/rss/search?${params}`, { signal: AbortSignal.timeout(5000) });
+    const response = await fetch(`https://news.google.com/rss/search?${params}`, { signal: AbortSignal.timeout(1200) });
     if (!response.ok) return [];
     const xml = await response.text();
     return [...xml.matchAll(/<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g)].slice(0, 5)
       .map(m => m[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim());
   } catch { return []; }
+}
+
+function quickContext(promise, fallback) {
+  return Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(fallback), 1500))]);
 }
 
 const PERSONA = {
@@ -64,12 +68,12 @@ export async function handleChat(request, env = process.env) {
   let symbols = extractSymbols(text);
   if (!symbols.length && /\b(watchlist|market update|how.*market|what.*watching)\b/i.test(text)) symbols = ["NVDA", "AAPL", "TSLA", "BTC-USD"];
   const [quotes, news] = await Promise.all([
-    Promise.all(symbols.map(async symbol => {
+    quickContext(Promise.all(symbols.map(async symbol => {
       try {
         const chart = await getChart(symbol, "1d", "2d");
         return { symbol: chart.symbol, price: chart.regularMarketPrice, currency: chart.currency, previousClose: chart.previousClose, time: chart.regularMarketTime };
       } catch { return null; }
-    })),
+    })), []),
     /\b(news|headlines|latest|recent|today)\b/i.test(text) ? headlines(text) : Promise.resolve([]),
   ]);
   const system = [
@@ -118,9 +122,17 @@ export async function handleTip(request, env = process.env) {
   if (!body || typeof body !== "object") return Response.json({ error: "Invalid request" }, { status: 400 });
   const symbol = normalizeSymbol(body.symbol);
   if (!symbol || !Number.isFinite(body.price) || body.price <= 0) return Response.json({ error: "Invalid quote" }, { status: 400 });
+  const tech = technicals(body.closes, body.volumes);
+  const fallback = () => {
+    const change = Number.isFinite(body.changePercent) ? ` The quoted change is ${body.changePercent.toFixed(2)}%.` : "";
+    const trend = tech?.sma10 != null ? ` The 10-bar average is ${tech.sma10}.` : "";
+    return Response.json({ action: "hold", confidence: "low", sentiment: "neutral", entry: null, stop: null, target: null,
+      move_reason: "AI analysis is unavailable; this summary uses the supplied chart.",
+      take: `${symbol} is quoted at ${body.price}.${change}${trend} There is insufficient evidence for a directional call.`, headlines: [], technicals: tech });
+  };
   const provider = selectProvider("auto", env, true);
-  if (!provider) return Response.json({ error: "AI is not configured" }, { status: 503 });
-  const [news, tech] = await Promise.all([headlines(`${symbol} stock`), Promise.resolve(technicals(body.closes, body.volumes))]);
+  if (!provider) return fallback();
+  const news = await headlines(`${symbol} stock`);
   const system = "You are Kaia, an educational market analyst. Use only supplied data. State uncertainty and avoid personalized investment advice. Return a JSON object with action (strong_buy, buy, hold, sell, or strong_sell), confidence (high, medium, or low), sentiment (bullish, neutral, or bearish), entry, stop, target (numbers or null), move_reason (string), and take (string). Use null for unsupported price levels.";
   const messages = [{ role: "user", content: JSON.stringify({ symbol, price: body.price, currency: String(body.currency || "USD").slice(0, 8), changePercent: body.changePercent, technicals: tech, headlines: news }) }];
   try {
@@ -132,5 +144,5 @@ export async function handleTip(request, env = process.env) {
       entry: Number.isFinite(json.entry) ? json.entry : null, stop: Number.isFinite(json.stop) ? json.stop : null,
       target: Number.isFinite(json.target) ? json.target : null, move_reason: String(json.move_reason || "").slice(0, 600),
       take: String(json.take || "").slice(0, 1000), headlines: news, technicals: tech });
-  } catch { return Response.json({ error: "AI analysis is temporarily unavailable" }, { status: 502 }); }
+  } catch { return fallback(); }
 }

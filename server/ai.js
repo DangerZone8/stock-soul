@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 
 const PROVIDERS = {
   lovable: { label: "Lovable AI", key: "LOVABLE_API_KEY", model: "google/gemini-3-flash-preview", modelEnv: "LOVABLE_MODEL" },
-  openai: { label: "OpenAI", key: "OPENAI_API_KEY", model: "gpt-4.1-mini", modelEnv: "OPENAI_MODEL" },
+  openai: { label: "OpenAI", key: "OPENAI_API_KEY", model: "gpt-4o-mini", modelEnv: "OPENAI_MODEL" },
   gemini: { label: "Google Gemini", key: "GEMINI_API_KEY", model: "gemini-3.8-flash", modelEnv: "GEMINI_MODEL" },
   anthropic: { label: "Anthropic Claude", key: "ANTHROPIC_API_KEY", model: "claude-sonnet-4-5-20250929", modelEnv: "ANTHROPIC_MODEL" },
 };
@@ -23,7 +23,7 @@ export function selectProvider(requested, env = process.env, forTip = false) {
   const available = availableProviders(env).map(p => p.id);
   if (requested && requested !== "auto") return available.includes(requested) ? requested : null;
   const preferred = forTip ? env.AI_TIP_PROVIDER || env.AI_DEFAULT_PROVIDER : env.AI_DEFAULT_PROVIDER;
-  return available.includes(preferred) ? preferred : available[0] || null;
+  return available.includes(preferred) ? preferred : available.includes("openai") ? "openai" : available[0] || null;
 }
 
 function parseFile(file) {
@@ -131,7 +131,7 @@ export async function callModel({ provider, system, messages, file, stream = fal
   const options = {
     method: "POST", headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(providerBody(provider, model, system, messages, attachment, stream)),
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(stream ? 45000 : 12000),
   };
   let response = await fetch(url, options);
   if (provider === "gemini" && response.status === 404 && model !== config.model) {
