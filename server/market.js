@@ -8,13 +8,13 @@ export function normalizeSymbol(value) {
   return ({ BTC: "BTC-USD", ETH: "ETH-USD", SOL: "SOL-USD", XRP: "XRP-USD" })[symbol] || symbol;
 }
 
-export async function yahooJson(path) {
+export async function yahooJson(path, timeoutMs = 7000) {
   let lastError;
   for (const host of ["query1", "query2"]) {
     try {
       const response = await fetch(`https://${host}.finance.yahoo.com${path}`, {
         headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" },
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!response.ok) throw new Error(`Market data returned ${response.status}`);
       return await response.json();
@@ -33,6 +33,7 @@ export async function getChart(input, interval = "1m", range = "1d") {
   const quote = result.indicators?.quote?.[0] || {};
   return {
     symbol: meta.symbol || symbol,
+    name: meta.longName || meta.shortName || meta.displayName || null,
     currency: meta.currency || "USD",
     regularMarketPrice: meta.regularMarketPrice,
     previousClose: meta.chartPreviousClose ?? meta.previousClose ?? meta.regularMarketPrice,
@@ -42,10 +43,10 @@ export async function getChart(input, interval = "1m", range = "1d") {
   };
 }
 
-export async function searchMarket(query) {
+export async function searchMarket(query, timeoutMs = 7000) {
   const q = String(query || "").trim().slice(0, 100);
   if (!q) return [];
-  const data = await yahooJson(`/v1/finance/search?${new URLSearchParams({ q, quotesCount: "12", newsCount: "0" })}`);
+  const data = await yahooJson(`/v1/finance/search?${new URLSearchParams({ q, quotesCount: "12", newsCount: "0" })}`, timeoutMs);
   return (data.quotes || []).filter(item => item.symbol).map(item => ({
     symbol: item.symbol, name: item.longname || item.shortname || item.symbol,
     exchange: item.exchDisp || "", type: item.quoteType || "",

@@ -179,3 +179,23 @@ test("Kaia explains chart movement without links and handles follow-up questions
     assert.doesNotMatch(follow, /https?:\/\//);
   } finally { fetchMock.mock.restore(); }
 });
+
+test("Kaia recognizes forex and crypto pairs and resolves unfamiliar instrument names", async () => {
+  for (const text of ["EUR/USD", "eurusd", "EURUSD=X", "euro to dollar", "EUR to USD"]) {
+    assert.deepEqual(extractSymbols(text), ["EURUSD=X"], text);
+  }
+  assert.deepEqual(extractSymbols("btc/eur"), ["BTC-EUR"]);
+  const fetchMock = mock.method(globalThis, "fetch", async url => {
+    const path = String(url);
+    if (path.includes("/v1/finance/search")) return Response.json({ quotes: [{ symbol: "ADA-USD", shortname: "Cardano USD", quoteType: "CRYPTOCURRENCY" }] });
+    if (path.includes("news.google")) return new Response("<rss><item><title>Cardano faces new regulation</title></item></rss>");
+    return Response.json({ chart: { result: [{ meta: { symbol: "ADA-USD", currency: "USD", regularMarketPrice: 2, chartPreviousClose: 1.9 },
+      timestamp: [1, 2], indicators: { quote: [{ close: [1.9, 2] }] } }] } });
+  });
+  try {
+    const request = new Request("http://localhost/api/kaia-chat", { method: "POST", body: JSON.stringify({ mode: "default", messages: [{ role: "user", content: "Why is cardano moving?" }] }) });
+    const stream = await (await handleChat(request, {})).text();
+    assert.match(stream, /ADA-USD/);
+    assert.match(stream, /legal or regulatory/);
+  } finally { fetchMock.mock.restore(); }
+});

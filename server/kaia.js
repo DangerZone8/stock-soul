@@ -1,5 +1,5 @@
 import { availableProviders, selectProvider } from "./ai.js";
-import { getChart, normalizeSymbol } from "./market.js";
+import { getChart, normalizeSymbol, searchMarket } from "./market.js";
 
 const NAMES = {
   apple: "AAPL", google: "GOOGL", alphabet: "GOOGL", microsoft: "MSFT", amazon: "AMZN",
@@ -9,20 +9,78 @@ const NAMES = {
   reliance: "RELIANCE.NS", tcs: "TCS.NS", infosys: "INFY.NS", hdfc: "HDFCBANK.NS",
 };
 const COMMON = new Set(["I", "A", "THE", "AND", "OR", "IS", "IT", "TO", "OF", "IN", "US", "USD", "WHAT", "HOW", "WHY", "FOR", "ON", "ME", "MY", "AI", "BUY", "SELL", "CEO", "NEWS", "ETF", "RSI", "SMA", "IPO", "API"]);
+const FIAT = new Set("USD EUR GBP JPY CHF CAD AUD NZD INR CNY HKD SGD SEK NOK DKK ZAR MXN BRL KRW TRY RUB AED SAR PLN THB IDR MYR PHP TWD".split(" "));
+const CURRENCY_NAMES = { euro: "EUR", dollar: "USD", "us dollar": "USD", yen: "JPY", pound: "GBP", sterling: "GBP", rupee: "INR", franc: "CHF", yuan: "CNY", "canadian dollar": "CAD", "australian dollar": "AUD" };
+
+function pairSymbol(base, quote) {
+  base = base.toUpperCase(); quote = quote.toUpperCase();
+  if (base === quote) return null;
+  if (FIAT.has(base) && FIAT.has(quote)) return `${base}${quote}=X`;
+  return `${base}-${quote}`;
+}
+
+function normalizePairs(text) {
+  const codes = [...FIAT].join("|");
+  const fiatPair = new RegExp(`\\b(${codes})\\s*(?:/|:|\\bto\\b|\\bvs\\b|\\bin\\b|\\s+)\\s*(${codes})\\b|\\b(${codes})(${codes})\\b(?![=.-])`, "gi");
+  let result = text.replace(fiatPair, (_, a, b, c, d) => pairSymbol(a || c, b || d) || _);
+  result = result.replace(/\b([A-Z0-9]{2,10})\s*\/\s*([A-Z0-9]{2,10})\b/gi, (_, a, b) => pairSymbol(a, b) || _);
+  const names = Object.keys(CURRENCY_NAMES).sort((a, b) => b.length - a.length).join("|");
+  const named = new RegExp(`\\b(${names})\\s+(?:(?:to|vs|against)\\s+)?(${names})\\b`, "gi");
+  return result.replace(named, (_, a, b) => pairSymbol(CURRENCY_NAMES[a.toLowerCase()], CURRENCY_NAMES[b.toLowerCase()]) || _);
+}
 
 export function extractSymbols(text) {
+  text = normalizePairs(text);
   const found = new Set();
   const add = value => { const symbol = normalizeSymbol(value); if (symbol) found.add(symbol); };
   for (const match of text.matchAll(/\$([A-Za-z0-9^][A-Za-z0-9.\-=^_:]{0,39})/g)) add(match[1]);
   for (const match of text.matchAll(/(?:^|[^A-Za-z0-9])([A-Z^][A-Z0-9]*(?:[.\-=][A-Z0-9]+)+)(?=$|[^A-Za-z0-9])/g)) add(match[1]);
+  const nameText = text.replace(/\b[A-Z0-9]+(?:[.\-=][A-Z0-9]+)+\b/g, " ");
   for (const [name, symbol] of Object.entries(NAMES)) {
-    if (new RegExp(`\\b${name}\\b`, "i").test(text)) add(symbol);
+    if (new RegExp(`\\b${name}\\b`, "i").test(nameText)) add(symbol);
   }
   for (const match of text.matchAll(/(?<![A-Za-z0-9.\-=^_:])([A-Z][A-Z0-9]{0,5})(?![A-Za-z0-9.\-=^_:])/g)) {
     const token = match[1];
+    if (NAMES[token.toLowerCase()]) { add(NAMES[token.toLowerCase()]); continue; }
     if (!COMMON.has(token) && (token.length > 1 || new RegExp(`\\$${token}\\b`).test(text))) add(NAMES[token.toLowerCase()] || token);
   }
   return [...found].slice(0, 5);
+}
+
+async function resolveInstrument(text) {
+  // Search names that are absent from the small alias list.
+  const cleaned = text.toLowerCase().replace(/[?!,;:]/g, " ")
+    .replace(/\b(please|kaia|tell|me|about|what|is|are|why|how|does|did|the|a|an|of|for|explain|detailed|detail|details|movement|moving|move|price|prices|stock|stocks|share|shares|crypto|cryptocurrency|forex|currency|pair|today|now|latest|news|up|down|trading|trades|analysis|outlook|bullish|bearish|buy|sell|hold|show|give|current|in|its|it|going|on|happening|with|and|simply|more|risk|risks|that|this|again|next|watch|compare)\b/g, " ")
+    .replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length > 60 || cleaned.split(" ").length > 5) return [];
+  try {
+    const results = await searchMarket(cleaned, 1500);
+    const normalized = cleaned.replace(/[^a-z0-9]/g, "");
+    const exact = results.find(item => item.symbol.toLowerCase() === cleaned || item.name.toLowerCase().replace(/[^a-z0-9]/g, "") === normalized);
+    const matching = exact || results.find(item => item.type === "CRYPTOCURRENCY" && item.symbol.split("-")[0].toLowerCase() === cleaned)
+      || results.find(item => item.name.toLowerCase().includes(cleaned));
+    return matching && normalizeSymbol(matching.symbol) ? [matching.symbol] : [];
+  } catch { return []; }
+}
+
+async function instrumentChart(symbol) {
+  let chart;
+  try { chart = await getChart(symbol, "1m", "1d"); }
+  catch (error) {
+    if (!/^[A-Z0-9]{2,10}$/.test(symbol)) throw error;
+    const results = await searchMarket(symbol, 1200);
+    const crypto = results.find(item => item.type === "CRYPTOCURRENCY" && item.symbol.split("-")[0] === symbol);
+    if (!crypto || crypto.symbol === symbol) throw error;
+    chart = await getChart(crypto.symbol, "1m", "1d");
+    chart.name ||= crypto.name;
+  }
+  if (!chart.name && !chart.symbol.endsWith("=X") && !Object.values(NAMES).includes(chart.symbol)) {
+    try {
+      const matches = await searchMarket(chart.symbol, 1000);
+      chart.name = matches.find(item => item.symbol === chart.symbol)?.name || null;
+    } catch { /* The chart remains usable without a display name. */ }
+  }
+  return chart;
 }
 
 function decodeNewsText(value) {
@@ -132,7 +190,11 @@ function localReply(mode, text, quotes, news, file) {
 
 function chatSymbolHistory(messages) {
   for (const message of [...messages].reverse()) {
-    if (message.role !== "user") continue;
+    if (message.role === "assistant") {
+      const match = message.content.match(/\*\*([A-Z0-9^][A-Z0-9.^=_-]{1,39})\*\*/);
+      if (match && normalizeSymbol(match[1])) return [match[1]];
+      continue;
+    }
     const symbols = extractSymbols(message.content);
     if (symbols.length) return symbols.slice(0, 3);
   }
@@ -153,7 +215,7 @@ function explainReportedThemes(items) {
     { pattern: /\b(demand|orders|customers|sales|launch)\b/i, describe: () => "Coverage discusses customer demand or sales. More orders can support future revenue, while weaker demand can put pressure on it." },
     { pattern: /\b(supply|shortage|factory|production|manufacturing)\b/i, describe: () => "Reports mention production or supply. Delays and higher costs can make it harder to deliver products profitably." },
     { pattern: /\b(rates|inflation|federal reserve|fed)\b/i, describe: () => "Reports discuss interest rates or inflation. Higher borrowing costs can make future profits less attractive to investors." },
-    { pattern: /\b(lawsuit|investigation|regulator|antitrust|probe)\b/i, describe: () => "Coverage mentions legal or regulatory issues. Potential fines or restrictions can introduce uncertainty about future costs." },
+    { pattern: /\b(lawsuit|investigation|regulator|regulation|regulatory|antitrust|probe)\b/i, describe: () => "Coverage mentions legal or regulatory issues. Potential fines or restrictions can introduce uncertainty about future costs." },
   ];
   const used = new Set();
   for (const item of items) {
@@ -207,7 +269,11 @@ function explainMovement(chart, items, question) {
   }
   const related = items.filter(item => {
     const names = Object.entries(NAMES).filter(([, symbol]) => symbol === chart.symbol).map(([name]) => name);
-    return [chart.symbol.split(/[.\-=]/)[0], ...names].some(name => name.length > 1 && new RegExp(`\\b${name}\\b`, "i").test(item.title));
+    const currencies = chart.symbol.endsWith("=X") ? chart.symbol.slice(0, 6).match(/.{3}/g) || [] : [];
+    const currencyNames = Object.entries(CURRENCY_NAMES).filter(([, code]) => currencies.includes(code)).map(([name]) => name);
+    const displayName = chart.name?.replace(/\s+(USD|EUR|GBP|JPY|INR|Inc\.?|Corp\.?)$/i, "").trim();
+    return [chart.symbol.split(/[.\-=]/)[0], ...names, ...currencies, ...currencyNames, ...(displayName ? [displayName] : [])]
+      .some(name => name.length > 1 && item.title.toLowerCase().includes(name.toLowerCase()));
   });
   if (/\b(simple|simply|eli5|short version|briefly)\b/i.test(question)) {
     return `**${chart.symbol} in simple terms**\n\n${parts.slice(0, 2).join(" ")} ${explainReportedThemes(related)}\n\nThe chart shows what happened. It cannot tell us for certain why it happened.`;
@@ -243,6 +309,17 @@ export async function handleChat(request, env = process.env) {
   const text = messages.at(-1).content;
   const conversation = conversationReply(body.mode, text, messages.filter(m => m.role === "user").length - 1);
   let symbols = conversation ? [] : extractSymbols(text);
+  if (!conversation && /\bcompare\b/i.test(text)) {
+    const segments = text.replace(/\bcompare\b/ig, "").split(/\s+(?:and|vs\.?|versus|with)\s+|,/i).slice(0, 3);
+    if (segments.length > 1) {
+      const resolved = await Promise.all(segments.map(segment => {
+        const known = extractSymbols(segment);
+        return known.length ? known : resolveInstrument(segment);
+      }));
+      symbols = [...new Set(resolved.flat())];
+    }
+  }
+  if (!conversation && !symbols.length) symbols = await resolveInstrument(text);
   if (!symbols.length && /\b(watchlist|market update|how.*market|what.*watching)\b/i.test(text)) symbols = ["NVDA", "AAPL", "TSLA", "BTC-USD"];
   if (!conversation && !symbols.length && /\b(it|its|that|this|why|more|explain|move|moving|movement|risk|risks|outlook|bullish|bearish|buy|sell|hold|again)\b/i.test(text)) {
     symbols = chatSymbolHistory(messages.slice(0, -1));
@@ -253,10 +330,11 @@ export async function handleChat(request, env = process.env) {
       let timeout;
       try {
         const chartPromise = Promise.race([
-          getChart(symbol, "1m", "1d"),
+          instrumentChart(symbol),
           new Promise(resolve => { timeout = setTimeout(() => resolve(null), 6500); }),
         ]).catch(() => null);
-        const [chart, items] = await Promise.all([chartPromise, newsItems(`${symbol} stock`, 4000)]);
+        const query = symbol.endsWith("=X") ? `${symbol.slice(0, 3)} ${symbol.slice(3, 6)} currency exchange rate` : symbol.endsWith("-USD") ? `${symbol.slice(0, -4)} crypto` : `${symbol} market`;
+        const [chart, items] = await Promise.all([chartPromise, newsItems(query, 4000)]);
         return chart ? explainMovement(chart, items, text) : `I couldn't retrieve a current chart for **${symbol}**. Please try again shortly.`;
       } finally { clearTimeout(timeout); }
     }));
