@@ -130,6 +130,100 @@ function localReply(mode, text, quotes, news, file) {
   return ({ default: "", flirty: "Hey, you \u{1F49A} ", savage: "Let's cut to the numbers. " })[mode] + reply;
 }
 
+function chatSymbolHistory(messages) {
+  for (const message of [...messages].reverse()) {
+    if (message.role !== "user") continue;
+    const symbols = extractSymbols(message.content);
+    if (symbols.length) return symbols.slice(0, 3);
+  }
+  return [];
+}
+
+function explainReportedThemes(items) {
+  if (!items.length) return "I couldn't find recent reporting clearly tied to this ticker. I can describe the price action, but I can't verify a news cause.";
+  const observations = [];
+  const themes = [
+    { pattern: /\b(export|exports|restrictions?|ban|licen[cs]es?)\b/i, describe: title => {
+      const place = /\bChina\b/i.test(title) ? " to China" : " overseas";
+      return `Reporting discusses limits or rules affecting sales${place}. If those rules restrict sales, the company could lose access to customers or need to change its products.`;
+    } },
+    { pattern: /\b(iran|iranian|drone|drones|war|conflict|sanctions|tariffs)\b/i, describe: () => "Reports mention geopolitical tensions. These can affect shipping, costs and investor confidence, although the direct effect on this company is uncertain." },
+    { pattern: /\b(board|boardroom|ceo|resigns|resignation|leadership|executive)\b/i, describe: () => "Coverage points to leadership or board developments. Investors may wonder whether management will change strategy or execution." },
+    { pattern: /\b(earnings|revenue|profit|profits|estimates|guidance)\b/i, describe: title => /\b(miss|misses|cuts|weak|fall)\b/i.test(title) ? "Reports suggest results or expectations are weaker than hoped. That can make investors reconsider what future profits are worth." : /\b(beat|beats|raises|strong|growth)\b/i.test(title) ? "Reports point to stronger results or expectations. That can improve confidence in future profits." : "Reports discuss results or expectations, which can change how investors value the business." },
+    { pattern: /\b(demand|orders|customers|sales|launch)\b/i, describe: () => "Coverage discusses customer demand or sales. More orders can support future revenue, while weaker demand can put pressure on it." },
+    { pattern: /\b(supply|shortage|factory|production|manufacturing)\b/i, describe: () => "Reports mention production or supply. Delays and higher costs can make it harder to deliver products profitably." },
+    { pattern: /\b(rates|inflation|federal reserve|fed)\b/i, describe: () => "Reports discuss interest rates or inflation. Higher borrowing costs can make future profits less attractive to investors." },
+    { pattern: /\b(lawsuit|investigation|regulator|antitrust|probe)\b/i, describe: () => "Coverage mentions legal or regulatory issues. Potential fines or restrictions can introduce uncertainty about future costs." },
+  ];
+  const used = new Set();
+  for (const item of items) {
+    const theme = themes.find(entry => entry.pattern.test(item.title));
+    if (!theme || used.has(theme)) continue;
+    used.add(theme);
+    observations.push(theme.describe(item.title));
+    if (observations.length === 3) break;
+  }
+  return observations.length ? observations.join(" ") + " These are possible influences, not confirmed causes of the move." : "Recent coverage mentions the company, but the headlines do not give me enough detail to identify a clear driver.";
+}
+
+function explainMovement(chart, items, question) {
+  const values = (chart.closes || []).filter(value => Number.isFinite(value) && value > 0);
+  const price = chart.regularMarketPrice;
+  const previous = chart.previousClose;
+  const change = Number.isFinite(previous) && previous > 0 ? (price / previous - 1) * 100 : null;
+  const format = value => value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const movement = change == null ? "" : change > 0.01 ? "up" : change < -0.01 ? "down" : "roughly flat";
+  const parts = [`**${chart.symbol}** is at ${format(price)} ${chart.currency}.`];
+  if (change != null) parts.push(`That is ${movement} ${Math.abs(change).toFixed(2)}% compared with the previous close of ${format(previous)}. This comparison tells us how far the price moved, not why it moved.`);
+  if (values.length >= 5) {
+    const low = Math.min(...values), high = Math.max(...values);
+    const avg = n => values.slice(-n).reduce((sum, value) => sum + value, 0) / n;
+    parts.push(`**What the chart shows**\nThe recorded closing prices ranged from ${format(low)} to ${format(high)} during the latest session shown.`);
+    if (values.length >= 10) {
+      const average = avg(10), distance = (price / average - 1) * 100;
+      parts.push(`The average of the last 10 price bars is ${format(average)}. The latest quote is ${Math.abs(distance).toFixed(2)}% ${distance >= 0 ? "above" : "below"} that average. This helps show whether the latest price is running ahead of or behind recent trading.`);
+    }
+    const recent = values.slice(-Math.min(30, values.length));
+    const momentum = (recent.at(-1) / recent[0] - 1) * 100;
+    parts.push(`Across the last ${recent.length} recorded bars, the price changed ${momentum >= 0 ? "+" : ""}${momentum.toFixed(2)}%. ${Math.abs(momentum) < 0.1 ? "Recent movement has been fairly small." : momentum > 0 ? "Recent prices have generally moved higher over that window." : "Recent prices have generally moved lower over that window."}`);
+    const points = (chart.closes || []).map((close, index) => ({ close, time: chart.timestamps?.[index], volume: chart.volumes?.[index] }))
+      .filter(point => Number.isFinite(point.close) && point.close > 0);
+    const clock = time => Number.isFinite(time) ? new Date(time * 1000).toISOString().slice(11, 16) + " UTC" : "an unknown time";
+    const highest = points.reduce((a, b) => a.close >= b.close ? a : b);
+    const lowest = points.reduce((a, b) => a.close <= b.close ? a : b);
+    parts.push(`The highest recorded close was ${format(highest.close)} at ${clock(highest.time)}, and the lowest was ${format(lowest.close)} at ${clock(lowest.time)}. The distance between them was ${((highest.close / lowest.close - 1) * 100).toFixed(2)}%. These are closing prices for the chart bars, so the actual intrabar extremes may differ.`);
+    const midpoint = Math.floor(points.length / 2);
+    const firstHalf = (points[midpoint - 1].close / points[0].close - 1) * 100;
+    const secondHalf = (points.at(-1).close / points[midpoint].close - 1) * 100;
+    parts.push(`The first half of the recorded session changed ${firstHalf.toFixed(2)}%, and the second half changed ${secondHalf.toFixed(2)}%. ${firstHalf * secondHalf < 0 ? "The direction reversed between those windows, which suggests the move was uneven." : "The two windows help show whether the move persisted through the session."}`);
+    const volumes = points.map(point => point.volume).filter(value => Number.isFinite(value) && value > 0);
+    if (volumes.length >= 10) {
+      const meanVolume = volumes.reduce((sum, value) => sum + value, 0) / volumes.length;
+      const recentVolume = volumes.slice(-5).reduce((sum, value) => sum + value, 0) / 5;
+      parts.push(`The last five bars averaged ${format(recentVolume)} shares or units per bar, compared with ${format(meanVolume)} across the available session. That is ${((recentVolume / meanVolume - 1) * 100).toFixed(1)}% relative to the session average. Volume measures activity and cannot tell us by itself whether buyers or sellers caused the move.`);
+    }
+  } else {
+    parts.push("There are too few chart points to describe the recent trend reliably.");
+  }
+  const related = items.filter(item => {
+    const names = Object.entries(NAMES).filter(([, symbol]) => symbol === chart.symbol).map(([name]) => name);
+    return [chart.symbol.split(/[.\-=]/)[0], ...names].some(name => name.length > 1 && new RegExp(`\\b${name}\\b`, "i").test(item.title));
+  });
+  if (/\b(simple|simply|eli5|short version|briefly)\b/i.test(question)) {
+    return `**${chart.symbol} in simple terms**\n\n${parts.slice(0, 2).join(" ")} ${explainReportedThemes(related)}\n\nThe chart shows what happened. It cannot tell us for certain why it happened.`;
+  }
+  if (/\b(risk|risks|risky|downside)\b/i.test(question)) {
+    return `**Risks to watch for ${chart.symbol}**\n\n${explainReportedThemes(related)}\n\n${parts.length > 1 ? parts[1] + " " : ""}A reversal in price can happen even when the news looks favorable. A single session cannot establish the longer-term direction.`;
+  }
+  parts.push("**What could be driving it**");
+  parts.push(explainReportedThemes(related));
+  parts.push("**What to watch next**\nWatch whether the price stays above or below its recent average and whether the next company update confirms or changes the reported picture. A short move can reverse quickly. These observations do not prove that any headline caused the price change.");
+  if (/\b(buy|sell|hold|bullish|bearish|outlook|predict|next)\b/i.test(question)) {
+    parts.push("A move above the recent average can suggest short-term strength, while a move below it can suggest weakness. Neither guarantees the next move. Consider the wider trend and your own risk tolerance before making a decision.");
+  }
+  return parts.join("\n\n");
+}
+
 export function handleProviders(request, env = process.env) {
   if (request.method !== "GET") return Response.json({ error: "Method not allowed" }, { status: 405 });
   return Response.json({ providers: availableProviders(env), defaultProvider: selectProvider("auto", env) });
@@ -150,16 +244,26 @@ export async function handleChat(request, env = process.env) {
   const conversation = conversationReply(body.mode, text, messages.filter(m => m.role === "user").length - 1);
   let symbols = conversation ? [] : extractSymbols(text);
   if (!symbols.length && /\b(watchlist|market update|how.*market|what.*watching)\b/i.test(text)) symbols = ["NVDA", "AAPL", "TSLA", "BTC-USD"];
-  const [quotes, news] = await Promise.all([
-    quickContext(Promise.all(symbols.map(async symbol => {
+  if (!conversation && !symbols.length && /\b(it|its|that|this|why|more|explain|move|moving|movement|risk|risks|outlook|bullish|bearish|buy|sell|hold|again)\b/i.test(text)) {
+    symbols = chatSymbolHistory(messages.slice(0, -1));
+  }
+  let marketReply = null;
+  if (symbols.length && !conversation) {
+    const results = await Promise.all(symbols.slice(0, 3).map(async symbol => {
+      let timeout;
       try {
-        const chart = await getChart(symbol, "1d", "2d");
-        return { symbol: chart.symbol, price: chart.regularMarketPrice, currency: chart.currency, previousClose: chart.previousClose };
-      } catch { return null; }
-    })), []),
-    !conversation && /\b(news|headlines|latest|recent|today)\b/i.test(text) ? headlines(symbols.length ? symbols.join(" ") : text) : Promise.resolve([]),
-  ]);
-  const reply = conversation || localReply(body.mode, text, quotes, news, body.file);
+        const chartPromise = Promise.race([
+          getChart(symbol, "1m", "1d"),
+          new Promise(resolve => { timeout = setTimeout(() => resolve(null), 6500); }),
+        ]).catch(() => null);
+        const [chart, items] = await Promise.all([chartPromise, newsItems(`${symbol} stock`, 4000)]);
+        return chart ? explainMovement(chart, items, text) : `I couldn't retrieve a current chart for **${symbol}**. Please try again shortly.`;
+      } finally { clearTimeout(timeout); }
+    }));
+    const lead = body.mode === "flirty" ? "Let's unpack this together. " : body.mode === "savage" ? "Let's get into the numbers. " : "";
+    marketReply = lead + results.join("\n\n---\n\n");
+  }
+  const reply = conversation || marketReply || localReply(body.mode, text, [], [], body.file);
   const event = JSON.stringify({ choices: [{ delta: { content: reply } }] });
   return new Response(`data: ${event}\n\ndata: [DONE]\n\n`, {
     headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" },

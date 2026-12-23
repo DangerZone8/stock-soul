@@ -156,3 +156,26 @@ test("News impact combines distinct reported topics in plain language", async ()
     assert.equal(result.news_sources[0].link, "https://example.com/exports");
   } finally { fetchMock.mock.restore(); }
 });
+
+test("Kaia explains chart movement without links and handles follow-up questions", async () => {
+  const fetchMock = mock.method(globalThis, "fetch", async url => {
+    if (String(url).includes("news.google")) return new Response("<rss><item><title>Nvidia faces China chip export restrictions</title></item></rss>");
+    const closes = Array.from({ length: 30 }, (_, i) => 100 + i / 10);
+    return Response.json({ chart: { result: [{ meta: { symbol: "NVDA", currency: "USD", regularMarketPrice: 103, chartPreviousClose: 100 },
+      timestamp: closes.map((_, i) => 1700000000 + i * 60), indicators: { quote: [{ close: closes, volume: closes.map(() => 1000) }] } }] } });
+  });
+  try {
+    const send = async messages => {
+      const request = new Request("http://localhost/api/kaia-chat", { method: "POST", body: JSON.stringify({ mode: "default", messages }) });
+      const stream = await (await handleChat(request, {})).text();
+      return JSON.parse(stream.split("\n")[0].slice(6)).choices[0].delta.content;
+    };
+    const first = await send([{ role: "user", content: "Why is NVDA moving?" }]);
+    assert.match(first, /What the chart shows/);
+    assert.match(first, /sales to China/);
+    assert.doesNotMatch(first, /https?:\/\//);
+    const follow = await send([{ role: "user", content: "Why is NVDA moving?" }, { role: "assistant", content: first }, { role: "user", content: "Explain simply" }]);
+    assert.match(follow, /NVDA in simple terms/);
+    assert.doesNotMatch(follow, /https?:\/\//);
+  } finally { fetchMock.mock.restore(); }
+});

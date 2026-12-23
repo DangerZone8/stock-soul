@@ -122,11 +122,11 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const handleSend = async () => {
-    if ((!input.trim() && !attachedFile) || isTyping || !mode) return;
+  const handleSend = async (suggestion?: string) => {
+    if ((!input.trim() && !attachedFile && !suggestion) || isTyping || !mode) return;
 
     const fileInfo = attachedFile;
-    const userText = input.trim();
+    const userText = suggestion || input.trim();
 
     let displayContent = userText;
     if (fileInfo) {
@@ -362,6 +362,16 @@ export function DreamGirlChat({ context, portfolio }: { context?: "investor" | "
 
       {/* Input */}
       <div className="p-3 sm:p-4 border-t border-border/30">
+        {!isTyping && messages[messages.length - 1]?.role === "assistant" && messages[messages.length - 1]?.content.includes("**What could be driving it**") && (
+          <div className="flex flex-wrap gap-2 mb-3">
+            {["Explain simply", "What are the risks?", "What should I watch next?"].map(prompt => (
+              <button key={prompt} type="button" onClick={() => void handleSend(prompt)}
+                className="rounded-full border border-border/50 px-3 py-1 text-xs text-muted-foreground hover:text-primary hover:border-primary/50">
+                {prompt}
+              </button>
+            ))}
+          </div>
+        )}
         <form
           onSubmit={(e) => { e.preventDefault(); handleSend(); }}
           className="flex gap-2 items-center"
