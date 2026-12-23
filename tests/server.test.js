@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeSymbol, getChart, getQuotes, handleMarket, searchMarket } from "../server/market.js";
+import { normalizeSymbol, getChart, getInstrumentChart, getQuotes, handleMarket, searchMarket } from "../server/market.js";
 import { availableProviders, selectProvider, callModel } from "../server/ai.js";
 import { extractSymbols, handleChat, handleTip, handleProviders } from "../server/kaia.js";
 
@@ -197,5 +197,41 @@ test("Kaia recognizes forex and crypto pairs and resolves unfamiliar instrument 
     const stream = await (await handleChat(request, {})).text();
     assert.match(stream, /ADA-USD/);
     assert.match(stream, /legal or regulatory/);
+  } finally { fetchMock.mock.restore(); }
+});
+
+test("Cross rates use aligned USD legs when a direct market is unavailable", async () => {
+  const fetchMock = mock.method(globalThis, "fetch", async url => {
+    const symbol = decodeURIComponent(new URL(url).pathname.split("/").at(-1));
+    if (!["BTC-USD", "ETH-USD"].includes(symbol)) return new Response(null, { status: 404 });
+    const price = symbol === "BTC-USD" ? 60000 : 3000;
+    return Response.json({ chart: { result: [{ meta: { symbol, currency: "USD", regularMarketPrice: price, chartPreviousClose: price / 2 },
+      timestamp: [10, 20], indicators: { quote: [{ close: [price / 2, price] }] } }] } });
+  });
+  try {
+    const chart = await getInstrumentChart("BTC-ETH");
+    assert.equal(chart.derived, true);
+    assert.equal(chart.regularMarketPrice, 20);
+    assert.deepEqual(chart.closes, [20, 20]);
+    assert.deepEqual(chart.timestamps, [10, 20]);
+    const request = new Request("http://localhost/api/kaia-chat", { method: "POST", body: JSON.stringify({ mode: "default", messages: [{ role: "user", content: "Explain bitcoin to ethereum" }] }) });
+    const stream = await (await handleChat(request, {})).text();
+    assert.match(stream, /BTC-ETH/);
+    assert.match(stream, /calculated from two USD quotes/);
+  } finally { fetchMock.mock.restore(); }
+});
+
+test("Forex crosses can use inverted USD quotes", async () => {
+  const fetchMock = mock.method(globalThis, "fetch", async url => {
+    const symbol = decodeURIComponent(new URL(url).pathname.split("/").at(-1));
+    if (symbol !== "USDJPY=X") return new Response(null, { status: 404 });
+    return Response.json({ chart: { result: [{ meta: { symbol, currency: "JPY", regularMarketPrice: 150, chartPreviousClose: 149 },
+      timestamp: [10, 20], indicators: { quote: [{ close: [149, 150] }] } }] } });
+  });
+  try {
+    const chart = await getInstrumentChart("JPYUSD=X");
+    assert.equal(chart.derived, true);
+    assert.equal(chart.regularMarketPrice, 1 / 150);
+    assert.deepEqual(chart.closes, [1 / 149, 1 / 150]);
   } finally { fetchMock.mock.restore(); }
 });

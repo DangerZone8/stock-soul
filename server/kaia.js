@@ -1,5 +1,5 @@
 import { availableProviders, selectProvider } from "./ai.js";
-import { getChart, normalizeSymbol, searchMarket } from "./market.js";
+import { getInstrumentChart, normalizeSymbol, searchMarket, FIAT_CURRENCIES } from "./market.js";
 
 const NAMES = {
   apple: "AAPL", google: "GOOGL", alphabet: "GOOGL", microsoft: "MSFT", amazon: "AMZN",
@@ -9,7 +9,7 @@ const NAMES = {
   reliance: "RELIANCE.NS", tcs: "TCS.NS", infosys: "INFY.NS", hdfc: "HDFCBANK.NS",
 };
 const COMMON = new Set(["I", "A", "THE", "AND", "OR", "IS", "IT", "TO", "OF", "IN", "US", "USD", "WHAT", "HOW", "WHY", "FOR", "ON", "ME", "MY", "AI", "BUY", "SELL", "CEO", "NEWS", "ETF", "RSI", "SMA", "IPO", "API"]);
-const FIAT = new Set("USD EUR GBP JPY CHF CAD AUD NZD INR CNY HKD SGD SEK NOK DKK ZAR MXN BRL KRW TRY RUB AED SAR PLN THB IDR MYR PHP TWD".split(" "));
+const FIAT = FIAT_CURRENCIES;
 const CURRENCY_NAMES = { euro: "EUR", dollar: "USD", "us dollar": "USD", yen: "JPY", pound: "GBP", sterling: "GBP", rupee: "INR", franc: "CHF", yuan: "CNY", "canadian dollar": "CAD", "australian dollar": "AUD" };
 
 function pairSymbol(base, quote) {
@@ -63,15 +63,38 @@ async function resolveInstrument(text) {
   } catch { return []; }
 }
 
+async function resolveNamedPair(text) {
+  if (/\bcompare\b/i.test(text)) return null;
+  const match = text.match(/\b([a-z0-9]{2,20})(?:\s+(?:to|into|in|against)\s+|\s*[-/]\s*)([a-z0-9]{2,20})\b/i);
+  if (!match) return null;
+  const ignored = new Set(["price", "value", "worth", "today", "convert", "what", "how", "why", "stock", "crypto", "forex", "moving"]);
+  if (ignored.has(match[1].toLowerCase())) return null;
+  async function resolveAsset(word) {
+    const lower = word.toLowerCase(), upper = word.toUpperCase();
+    if (FIAT.has(upper)) return upper;
+    if (CURRENCY_NAMES[lower]) return CURRENCY_NAMES[lower];
+    if (NAMES[lower]?.endsWith("-USD")) return NAMES[lower].slice(0, -4);
+    if (ignored.has(lower)) return null;
+    try {
+      const results = await searchMarket(word, 1000);
+      const crypto = results.find(item => item.type === "CRYPTOCURRENCY" &&
+        (item.symbol.split("-")[0].toLowerCase() === lower || item.name.toLowerCase().split(/\W+/)[0] === lower));
+      return crypto?.symbol.split("-")[0] || null;
+    } catch { return null; }
+  }
+  const [base, quote] = await Promise.all([resolveAsset(match[1]), resolveAsset(match[2])]);
+  return base && quote ? pairSymbol(base, quote) : null;
+}
+
 async function instrumentChart(symbol) {
   let chart;
-  try { chart = await getChart(symbol, "1m", "1d"); }
+  try { chart = await getInstrumentChart(symbol, "1m", "1d"); }
   catch (error) {
     if (!/^[A-Z0-9]{2,10}$/.test(symbol)) throw error;
     const results = await searchMarket(symbol, 1200);
     const crypto = results.find(item => item.type === "CRYPTOCURRENCY" && item.symbol.split("-")[0] === symbol);
     if (!crypto || crypto.symbol === symbol) throw error;
-    chart = await getChart(crypto.symbol, "1m", "1d");
+    chart = await getInstrumentChart(crypto.symbol, "1m", "1d");
     chart.name ||= crypto.name;
   }
   if (!chart.name && !chart.symbol.endsWith("=X") && !Object.values(NAMES).includes(chart.symbol)) {
@@ -233,9 +256,10 @@ function explainMovement(chart, items, question) {
   const price = chart.regularMarketPrice;
   const previous = chart.previousClose;
   const change = Number.isFinite(previous) && previous > 0 ? (price / previous - 1) * 100 : null;
-  const format = value => value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const format = value => value.toLocaleString("en-US", { maximumSignificantDigits: 10 });
   const movement = change == null ? "" : change > 0.01 ? "up" : change < -0.01 ? "down" : "roughly flat";
   const parts = [`**${chart.symbol}** is at ${format(price)} ${chart.currency}.`];
+  if (chart.derived) parts.push("This cross rate is calculated from two USD quotes. The legs may update at different times and the result may differ from a tradable market price.");
   if (change != null) parts.push(`That is ${movement} ${Math.abs(change).toFixed(2)}% compared with the previous close of ${format(previous)}. This comparison tells us how far the price moved, not why it moved.`);
   if (values.length >= 5) {
     const low = Math.min(...values), high = Math.max(...values);
@@ -308,7 +332,8 @@ export async function handleChat(request, env = process.env) {
   if (!messages.length || messages.at(-1).role !== "user") return Response.json({ error: "A user message is required" }, { status: 400 });
   const text = messages.at(-1).content;
   const conversation = conversationReply(body.mode, text, messages.filter(m => m.role === "user").length - 1);
-  let symbols = conversation ? [] : extractSymbols(text);
+  const namedPair = conversation ? null : await resolveNamedPair(text);
+  let symbols = conversation ? [] : namedPair ? [namedPair] : extractSymbols(text);
   if (!conversation && /\bcompare\b/i.test(text)) {
     const segments = text.replace(/\bcompare\b/ig, "").split(/\s+(?:and|vs\.?|versus|with)\s+|,/i).slice(0, 3);
     if (segments.length > 1) {
@@ -331,7 +356,7 @@ export async function handleChat(request, env = process.env) {
       try {
         const chartPromise = Promise.race([
           instrumentChart(symbol),
-          new Promise(resolve => { timeout = setTimeout(() => resolve(null), 6500); }),
+          new Promise(resolve => { timeout = setTimeout(() => resolve(null), 9000); }),
         ]).catch(() => null);
         const query = symbol.endsWith("=X") ? `${symbol.slice(0, 3)} ${symbol.slice(3, 6)} currency exchange rate` : symbol.endsWith("-USD") ? `${symbol.slice(0, -4)} crypto` : `${symbol} market`;
         const [chart, items] = await Promise.all([chartPromise, newsItems(query, 4000)]);
