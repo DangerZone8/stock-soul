@@ -25,15 +25,29 @@ export function extractSymbols(text) {
   return [...found].slice(0, 5);
 }
 
-async function headlines(query, timeout = 1200) {
+function decodeNewsText(value) {
+  return String(value || "").replace(/<!\[CDATA\[|\]\]>/g, "")
+    .replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
+}
+
+async function newsItems(query, timeout = 1200) {
   try {
     const params = new URLSearchParams({ q: query.slice(0, 100), hl: "en-US", gl: "US", ceid: "US:en" });
     const response = await fetch(`https://news.google.com/rss/search?${params}`, { signal: AbortSignal.timeout(timeout) });
     if (!response.ok) return [];
     const xml = await response.text();
-    return [...xml.matchAll(/<item>[\s\S]*?<title>([\s\S]*?)<\/title>/g)].slice(0, 5)
-      .map(m => m[1].replace(/<!\[CDATA\[|\]\]>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim());
+    return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, 8).map(match => {
+      const item = match[1];
+      const title = decodeNewsText(item.match(/<title>([\s\S]*?)<\/title>/)?.[1]);
+      const link = decodeNewsText(item.match(/<link>([\s\S]*?)<\/link>/)?.[1]);
+      return { title, link: /^https:\/\//i.test(link) ? link : null };
+    }).filter(item => item.title);
   } catch { return []; }
+}
+
+async function headlines(query, timeout = 1200) {
+  return (await newsItems(query, timeout)).slice(0, 5).map(item => item.title);
 }
 
 function quickContext(promise, fallback) {
@@ -172,6 +186,40 @@ function technicals(closes, volumes) {
     changePct: +((last / first - 1) * 100).toFixed(2), averageVolume: validVolumes.length ? +(validVolumes.reduce((a, b) => a + b, 0) / validVolumes.length).toFixed(2) : null };
 }
 
+const NEWS_THEMES = [
+  { match: /\b(export|exports|export controls?|chip ban|restrictions?|licen[cs]es?)\b/i,
+    explanation: "Limits on overseas sales can make it harder for the company to sell products in important markets." },
+  { match: /\b(war|drones?|iran|conflict|geopolitical|sanctions?|tariffs?)\b/i,
+    explanation: "Conflict or trade tensions can raise costs and make future sales harder to predict." },
+  { match: /\b(board|boardroom|ceo|resign|resigns|resignation|leadership|executive)\b/i,
+    explanation: "Changes or disputes among leaders can create uncertainty about the company's direction." },
+  { match: /\b(earnings|revenue|profit|profits|results|guidance|estimates)\b/i,
+    explanation: "Earnings and sales reports show how the business is performing compared with expectations." },
+  { match: /\b(demand|orders|customers|launch|chip demand|sales)\b/i,
+    explanation: "Changes in customer demand can affect how much the company earns in the future." },
+  { match: /\b(supply|shortage|factory|manufacturing|production)\b/i,
+    explanation: "Production or supply problems can delay deliveries and increase costs." },
+  { match: /\b(rates|inflation|federal reserve|fed|interest rate)\b/i,
+    explanation: "Interest rates and inflation can change borrowing costs and what investors are willing to pay for shares." },
+  { match: /\b(lawsuit|investigation|regulator|antitrust|probe)\b/i,
+    explanation: "Legal or regulatory trouble can bring costs or limits on the business." },
+];
+
+function summarizeNews(items) {
+  if (!items.length) return "No recent headlines were retrieved, so the news impact is unclear.";
+  const seen = new Set();
+  const points = [];
+  for (const item of items) {
+    const theme = NEWS_THEMES.find(entry => entry.match.test(item.title));
+    if (!theme || seen.has(theme)) continue;
+    seen.add(theme);
+    points.push(`One headline reports "${item.title}". ${theme.explanation}`);
+    if (points.length === 3) break;
+  }
+  if (!points.length) return `Recent coverage includes "${items[0].title}". The headline alone does not establish how it affects the stock.`;
+  return `${points.join(" ")} These are possible effects. The headlines alone cannot confirm what moved the stock.`;
+}
+
 export async function handleTip(request, env = process.env) {
   if (request.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405 });
   let body;
@@ -180,10 +228,12 @@ export async function handleTip(request, env = process.env) {
   const symbol = normalizeSymbol(body.symbol);
   if (!symbol || !Number.isFinite(body.price) || body.price <= 0) return Response.json({ error: "Invalid quote" }, { status: 400 });
   const tech = technicals(body.closes, body.volumes);
-  const news = await headlines(`${symbol} market`, 4000);
+  const company = Object.entries(NAMES).find(([, ticker]) => ticker === symbol)?.[0];
+  const items = await newsItems(`${company || symbol} ${symbol} stock`, 4000);
+  const news = items.map(item => item.title);
   const change = Number.isFinite(body.changePercent) ? body.changePercent : null;
   const positive = news.filter(h => /\b(beat|beats|growth|surge|surges|rally|rises|gains|approval|record)\b/i.test(h)).length;
-  const negative = news.filter(h => /\b(miss|misses|fall|falls|drops|decline|loss|lawsuit|slump|cut)\b/i.test(h)).length;
+  const negative = news.filter(h => /\b(miss|misses|fall|falls|drops|decline|loss|lawsuit|slump|cut|ban|bans|banned|restrictions|resigns|sanctions|tariffs)\b/i.test(h)).length;
   const sentiment = positive > negative ? "bullish" : negative > positive ? "bearish" : "neutral";
   const direction = sentiment === "bullish" ? "positive" : sentiment === "bearish" ? "negative" : "mixed or unclear";
   const currency = String(body.currency || "USD").slice(0, 8);
@@ -212,7 +262,7 @@ export async function handleTip(request, env = process.env) {
     action, confidence, sentiment, source: "news-and-chart", entry: null, stop: null, target: null,
     take: `${symbol} is quoted at ${body.price} ${currency}. ${priceAction}${trend} ${signalReason} ${evidence} This is a basic educational signal. ${news[0] ? `Recent headline: ${news[0]}.` : "No recent headlines were retrieved."}`,
     move_reason: news.length ? `Google News headline: ${news[0]}` : "No recent Google News headlines were retrieved.",
-    price_action: `${priceAction}${trend}`, news_impact: news.length ? "Review the headlines for possible catalysts. Their effect on the price is unconfirmed." : "News impact is unavailable.",
+    price_action: `${priceAction}${trend}`, news_impact: summarizeNews(items), news_sources: items,
     sentiment_reason: `Headline wording is ${direction} (${positive} positive, ${negative} negative keyword matches). This is a basic estimate.`, headlines: news, technicals: tech,
   });
 }

@@ -57,6 +57,7 @@ interface KaiaTip {
   news_impact?: string;
   sentiment_reason?: string;
   headlines?: string[];
+  news_sources?: { title: string; link: string | null }[];
 }
 
 const LIVE_REFRESH_MS = 1000;
@@ -514,7 +515,11 @@ const LiveMarket = () => {
                         <a className="text-xs text-primary underline" href={`https://news.google.com/search?q=${encodeURIComponent(`${chartData.symbol} market`)}`} target="_blank" rel="noreferrer">View on Google News</a>
                         <ul className="space-y-1">
                           {tip.headlines.slice(0, 4).map((h, i) => (
-                            <li key={i} className="text-xs text-muted-foreground leading-relaxed">• {h}</li>
+                            <li key={i} className="text-xs text-muted-foreground leading-relaxed">
+                              • {tip.news_sources?.[i]?.link ? (
+                                <a href={tip.news_sources[i].link!} target="_blank" rel="noreferrer" className="underline hover:text-primary">{h}</a>
+                              ) : h}
+                            </li>
                           ))}
                         </ul>
                       </div>

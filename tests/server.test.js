@@ -139,3 +139,20 @@ test("Kaia can signal a trend when headlines are unavailable", async () => {
     }
   } finally { fetchMock.mock.restore(); }
 });
+
+test("News impact combines distinct reported topics in plain language", async () => {
+  const xml = `<rss>
+    <item><title>Nvidia faces China chip export restrictions</title><link>https://example.com/exports</link></item>
+    <item><title>Nvidia board reviews leadership changes</title><link>https://example.com/board</link></item>
+    <item><title>Nvidia export limits remain in place</title><link>https://example.com/limits</link></item>
+  </rss>`;
+  const fetchMock = mock.method(globalThis, "fetch", async () => new Response(xml));
+  try {
+    const request = new Request("http://localhost/api/kaia-tip", { method: "POST", body: JSON.stringify({ symbol: "NVDA", price: 100 }) });
+    const result = await (await handleTip(request, {})).json();
+    assert.match(result.news_impact, /overseas sales/);
+    assert.match(result.news_impact, /leaders/);
+    assert.match(result.news_impact, /cannot confirm/);
+    assert.equal(result.news_sources[0].link, "https://example.com/exports");
+  } finally { fetchMock.mock.restore(); }
+});
