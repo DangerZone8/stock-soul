@@ -1,5 +1,5 @@
 import { availableProviders, selectProvider } from "./ai.js";
-import { getInstrumentChart, normalizeSymbol, searchMarket, FIAT_CURRENCIES } from "./market.js";
+import { getChart, getInstrumentChart, normalizeSymbol, searchMarket, FIAT_CURRENCIES } from "./market.js";
 
 const NAMES = {
   apple: "AAPL", google: "GOOGL", alphabet: "GOOGL", microsoft: "MSFT", amazon: "AMZN",
@@ -376,7 +376,7 @@ export async function handleChat(request, env = process.env) {
 function technicals(closes, volumes) {
   const values = Array.isArray(closes) ? closes.filter(x => Number.isFinite(x) && x > 0).slice(-600) : [];
   if (values.length < 5) return null;
-  const mean = n => values.length >= n ? +(values.slice(-n).reduce((a, b) => a + b, 0) / n).toFixed(4) : null;
+  const mean = n => values.length >= n ? values.slice(-n).reduce((a, b) => a + b, 0) / n : null;
   const last = values.at(-1), first = values[0];
   let rsi = null;
   if (values.length >= 15) {
@@ -427,6 +427,44 @@ function summarizeNews(items) {
   return `${points.join(" ")} These are possible effects. The headlines alone cannot confirm what moved the stock.`;
 }
 
+function judgeSignal(price, change, intraday, daily) {
+  const values = (Array.isArray(daily) ? daily : []).filter(v => Number.isFinite(v) && v > 0).slice(-90);
+  const isDaily = values.length >= 30;
+  const bars = isDaily ? values : (Array.isArray(intraday) ? intraday : []).filter(v => Number.isFinite(v) && v > 0).slice(-90);
+  const factors = [];
+  const mean = n => bars.slice(-n).reduce((sum, v) => sum + v, 0) / n;
+  const pct = (a, b) => (a / b - 1) * 100;
+  const add = (label, value, threshold, weight) => {
+    const points = value > threshold ? weight : value < -threshold ? -weight : 0;
+    factors.push({ label: `${label} ${Math.abs(value).toFixed(2)}% ${value >= 0 ? "higher" : "lower"}.`, points });
+  };
+  if (bars.length >= 10) add(`Price is relative to the recent 10-bar average${isDaily ? " on the daily chart" : " on the intraday chart"},`, pct(price, mean(10)), 0.15, 2);
+  if (bars.length >= 30) {
+    add("The 10-bar average is relative to the 30-bar average,", pct(mean(10), mean(30)), 0.1, 2);
+    add("The latest close is relative to the close five bars earlier,", pct(bars.at(-1), bars.at(-6)), 0.25, 1);
+  }
+  if (Number.isFinite(change)) add("The quoted change from the previous close is", change, 0.25, 1);
+  const rsi = technicals(bars, [])?.rsi;
+  if (rsi != null) {
+    const points = rsi >= 55 && rsi < 70 ? 1 : rsi <= 45 && rsi > 30 ? -1 : 0;
+    factors.push({ label: `Momentum RSI is ${rsi}${rsi >= 70 || rsi <= 30 ? ", an extreme reading that may reverse" : ""}.`, points });
+  }
+  const score = factors.reduce((sum, factor) => sum + factor.points, 0);
+  const active = factors.filter(factor => factor.points !== 0);
+  const action = isDaily && score >= 5 && active.length >= 3 ? "strong_buy"
+    : isDaily && score <= -5 && active.length >= 3 ? "strong_sell"
+    : score >= 2 ? "buy" : score <= -2 ? "sell" : "hold";
+  const confidence = action.startsWith("strong_") ? "high" : isDaily && Math.abs(score) >= 3 && active.length >= 3 ? "medium" : "low";
+  const supporting = active.filter(factor => Math.sign(factor.points) === Math.sign(score));
+  const opposing = active.filter(factor => Math.sign(factor.points) !== Math.sign(score));
+  const label = { strong_buy: "Strong Buy", buy: "Buy", hold: "Hold", sell: "Sell", strong_sell: "Strong Sell" }[action];
+  const reason = action === "hold" ? "The available signals are weak or conflict, so the model has no clear direction."
+    : `The ${isDaily ? "daily and recent price" : "available intraday price"} signals lean ${score > 0 ? "upward" : "downward"}.`;
+  const extreme = rsi != null && (rsi >= 70 || rsi <= 30) ? ` RSI is ${rsi}, an extreme reading that can precede a reversal.` : "";
+  const decisionReason = `${label} — ${reason} ${supporting.map(f => f.label).join(" ")}${opposing.length ? ` Offsetting evidence: ${opposing.map(f => f.label).join(" ")}` : ""}${extreme}${!isDaily ? " Daily history was unavailable or too short, so this call has limited confidence." : ""} News is shown separately. These are rule-based observations, not a forecast.`;
+  return { action, confidence, decisionReason, score, factors };
+}
+
 export async function handleTip(request, env = process.env) {
   if (request.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405 });
   let body;
@@ -436,40 +474,25 @@ export async function handleTip(request, env = process.env) {
   if (!symbol || !Number.isFinite(body.price) || body.price <= 0) return Response.json({ error: "Invalid quote" }, { status: 400 });
   const tech = technicals(body.closes, body.volumes);
   const company = Object.entries(NAMES).find(([, ticker]) => ticker === symbol)?.[0];
-  const items = await newsItems(`${company || symbol} ${symbol} stock`, 4000);
+  const [items, dailyChart] = await Promise.all([
+    newsItems(`${company || symbol} ${symbol} market`, 4000),
+    getChart(symbol, "1d", "3mo", 1200).catch(() => null),
+  ]);
   const news = items.map(item => item.title);
   const change = Number.isFinite(body.changePercent) ? body.changePercent : null;
   const positive = news.filter(h => /\b(beat|beats|growth|surge|surges|rally|rises|gains|approval|record)\b/i.test(h)).length;
   const negative = news.filter(h => /\b(miss|misses|fall|falls|drops|decline|loss|lawsuit|slump|cut|ban|bans|banned|restrictions|resigns|sanctions|tariffs)\b/i.test(h)).length;
   const sentiment = positive > negative ? "bullish" : negative > positive ? "bearish" : "neutral";
-  const direction = sentiment === "bullish" ? "positive" : sentiment === "bearish" ? "negative" : "mixed or unclear";
   const currency = String(body.currency || "USD").slice(0, 8);
   const priceAction = change == null ? "Price change is unavailable." : `The quoted change is ${change.toFixed(2)}%.`;
   const trend = tech?.sma10 != null ? ` The 10-bar average is ${tech.sma10}.` : "";
-  // Combine trend, quoted change and headline sentiment into an educational score.
-  const factors = [];
-  const vote = (value, threshold) => value > threshold ? 1 : value < -threshold ? -1 : 0;
-  if (tech?.sma10 != null) {
-    const distance = (body.price / tech.sma10 - 1) * 100;
-    factors.push({ label: `Price is ${distance.toFixed(2)}% from its 10-bar average.`, points: 2 * vote(distance, 0.15) });
-  }
-  if (tech?.sma10 != null && tech.sma30 != null) {
-    const distance = (tech.sma10 / tech.sma30 - 1) * 100;
-    factors.push({ label: `The 10-bar average is ${distance.toFixed(2)}% from the 30-bar average.`, points: vote(distance, 0.1) });
-  }
-  if (change != null) factors.push({ label: priceAction, points: vote(change, 0.25) });
-  if (sentiment !== "neutral") factors.push({ label: `Headline wording is ${sentiment}.`, points: sentiment === "bullish" ? 1 : -1 });
-  const score = factors.reduce((sum, factor) => sum + factor.points, 0);
-  const action = tech?.sma10 != null && score >= 3 ? "buy" : tech?.sma10 != null && score <= -3 ? "sell" : "hold";
-  const confidence = action !== "hold" && Math.abs(score) >= 4 && factors.length >= 3 ? "medium" : "low";
-  const signalReason = action === "hold" ? "The available evidence is mixed or too limited for a directional signal."
-    : `The combined evidence suggests a ${action} signal.`;
-  const evidence = factors.map(factor => factor.label).join(" ");
+  const { action, confidence, decisionReason } = judgeSignal(body.price, change, body.closes, dailyChart?.closes);
   return Response.json({
     action, confidence, sentiment, source: "news-and-chart", entry: null, stop: null, target: null,
-    take: `${symbol} is quoted at ${body.price} ${currency}. ${priceAction}${trend} ${signalReason} ${evidence} This is a basic educational signal. ${news[0] ? `Recent headline: ${news[0]}.` : "No recent headlines were retrieved."}`,
+    take: `${symbol} is quoted at ${body.price} ${currency}. ${priceAction}${trend}`,
+    decision_reason: decisionReason,
     move_reason: news.length ? `Google News headline: ${news[0]}` : "No recent Google News headlines were retrieved.",
     price_action: `${priceAction}${trend}`, news_impact: summarizeNews(items), news_sources: items,
-    sentiment_reason: `Headline wording is ${direction} (${positive} positive, ${negative} negative keyword matches). This is a basic estimate.`, headlines: news, technicals: tech,
+    headlines: news, technicals: tech,
   });
 }

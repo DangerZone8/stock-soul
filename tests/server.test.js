@@ -113,11 +113,11 @@ test("Flirty chat responds to flirt requests without a provider", async () => {
   } finally { fetchMock.mock.restore(); }
 });
 
-test("Kaia combines trend and headline signals", async () => {
+test("Kaia bases calls on price signals even when headlines disagree", async () => {
   for (const [price, closes, changePercent, headline, expected] of [
     [110, Array(10).fill(100), 10, "Company beats estimates", "buy"],
     [90, Array(10).fill(100), -10, "Company misses estimates", "sell"],
-    [110, Array(10).fill(100), 10, "Company misses estimates", "hold"],
+    [110, Array(10).fill(100), 10, "Company misses estimates", "buy"],
   ]) {
     const fetchMock = mock.method(globalThis, "fetch", async () => new Response(`<rss><item><title>${headline}</title></item></rss>`));
     try {
@@ -234,4 +234,22 @@ test("Forex crosses can use inverted USD quotes", async () => {
     assert.equal(chart.regularMarketPrice, 1 / 150);
     assert.deepEqual(chart.closes, [1 / 149, 1 / 150]);
   } finally { fetchMock.mock.restore(); }
+});
+
+test("Kaia gives strong calls only with sufficient daily trend evidence", async () => {
+  for (const [direction, expected] of [[1, "strong_buy"], [-1, "strong_sell"]]) {
+    const closes = Array.from({ length: 40 }, (_, i) => 0.0001 * (100 + direction * i));
+    const fetchMock = mock.method(globalThis, "fetch", async url => {
+      if (String(url).includes("news.google")) return new Response("<rss></rss>");
+      return Response.json({ chart: { result: [{ meta: { symbol: "TEST-USD", currency: "USD", regularMarketPrice: closes.at(-1) },
+        timestamp: closes.map((_, i) => i + 1), indicators: { quote: [{ close: closes }] } }] } });
+    });
+    try {
+      const request = new Request("http://localhost/api/kaia-tip", { method: "POST", body: JSON.stringify({ symbol: "TEST-USD", price: closes.at(-1), changePercent: direction }) });
+      const result = await (await handleTip(request, {})).json();
+      assert.equal(result.action, expected);
+      assert.match(result.decision_reason, /daily/);
+      assert.equal(result.sentiment_reason, undefined);
+    } finally { fetchMock.mock.restore(); }
+  }
 });
