@@ -393,38 +393,46 @@ function technicals(closes, volumes) {
     changePct: +((last / first - 1) * 100).toFixed(2), averageVolume: validVolumes.length ? +(validVolumes.reduce((a, b) => a + b, 0) / validVolumes.length).toFixed(2) : null };
 }
 
-const NEWS_THEMES = [
-  { match: /\b(export|exports|export controls?|chip ban|restrictions?|licen[cs]es?)\b/i,
-    explanation: "Limits on overseas sales can make it harder for the company to sell products in important markets." },
-  { match: /\b(war|drones?|iran|conflict|geopolitical|sanctions?|tariffs?)\b/i,
-    explanation: "Conflict or trade tensions can raise costs and make future sales harder to predict." },
-  { match: /\b(board|boardroom|ceo|resign|resigns|resignation|leadership|executive)\b/i,
-    explanation: "Changes or disputes among leaders can create uncertainty about the company's direction." },
-  { match: /\b(earnings|revenue|profit|profits|results|guidance|estimates)\b/i,
-    explanation: "Earnings and sales reports show how the business is performing compared with expectations." },
-  { match: /\b(demand|orders|customers|launch|chip demand|sales)\b/i,
-    explanation: "Changes in customer demand can affect how much the company earns in the future." },
-  { match: /\b(supply|shortage|factory|manufacturing|production)\b/i,
-    explanation: "Production or supply problems can delay deliveries and increase costs." },
-  { match: /\b(rates|inflation|federal reserve|fed|interest rate)\b/i,
-    explanation: "Interest rates and inflation can change borrowing costs and what investors are willing to pay for shares." },
-  { match: /\b(lawsuit|investigation|regulator|antitrust|probe)\b/i,
-    explanation: "Legal or regulatory trouble can bring costs or limits on the business." },
-];
-
-function summarizeNews(items) {
+function summarizeNews(items, change) {
   if (!items.length) return "No recent headlines were retrieved, so the news impact is unclear.";
-  const seen = new Set();
-  const points = [];
+  const events = [
+    { key: "results", pattern: /\b(best|record|strongest|strong) (quarter|results|earnings|revenue|sales)\b|\b(beats?|exceeds?) (earnings |sales |profit )?(estimates|expectations)\b/i,
+      text: () => "The company reported strong results or beat expectations. Investors may expect more future profits, which can make the shares more attractive." },
+    { key: "results", pattern: /\b(misses?|missed|weak|disappointing|lower) (earnings|results|revenue|sales|profits|estimates|expectations)\b|\b(earnings|sales|revenue|profits) (fall|fell|decline|drop)\b/i,
+      text: () => "The company reported weaker results or missed expectations. Investors may lower their estimates of future profits, putting pressure on the shares." },
+    { key: "investment", pattern: /\b(invests?|investment|investing|funding|fundraise|capital spending)\b/i,
+      text: title => {
+        const amount = title.match(/\$\s?\d+(?:\.\d+)?\s?(?:billion|million|trillion|bn|m|b)\b/i)?.[0];
+        return `Reports mention ${amount ? `an investment of ${amount}` : "new investment"}. Spending on growth can help the business earn more later, although it also costs money now.`;
+      } },
+    { key: "outlook", pattern: /\b(raises?|cuts?|lowers?|boosts?|revises?) (its )?(outlook|forecast|guidance|estimate|estimates)\b/i,
+      text: title => /\b(cuts?|lowers?)\b/i.test(title) ? "The company lowered its outlook. That can make investors expect less money from the business." : /\b(raises?|boosts?)\b/i.test(title) ? "The company raised its outlook. That can encourage investors to expect stronger future results." : "The company changed its outlook. The effect depends on whether the new expectations are better or worse." },
+    { key: "exports", pattern: /\b(export|exports|export controls?|chip ban|restrictions?|licen[cs]es?)\b/i,
+      text: () => "Reports discuss rules on overseas sales. Limits on those sales could reduce access to customers and future earnings." },
+    { key: "leadership", pattern: /\b(board|boardroom|ceo|resigns?|resignation|leadership|executive)\b/i,
+      text: () => "Reports mention changes among the company's leaders. Investors may be unsure whether the new leadership will change the business's plans." },
+    { key: "demand", pattern: /\b(demand|orders|customers|sales|launch)\b/i,
+      text: title => /\b(surge|surges|strong|rises|growth|record|jump)\b/i.test(title) ? "Reports point to stronger customer demand. More orders can mean more sales and potentially higher profits." : /\b(weak|fall|falls|drops|decline|slump)\b/i.test(title) ? "Reports point to weaker demand or sales. Fewer orders can make future profits lower than investors expected." : "Reports discuss customer demand. Changes in orders can affect how much money the business earns." },
+    { key: "supply", pattern: /\b(supply|shortage|factory|manufacturing|production)\b/i,
+      text: () => "Reports discuss production or supply. Delivery delays and higher costs can hurt profits, while increased production can help meet demand." },
+    { key: "rates", pattern: /\b(interest rates?|inflation|federal reserve|fed)\b/i,
+      text: () => "Reports discuss interest rates or inflation. Higher borrowing costs can make future profits worth less to investors; lower rates can have the opposite effect." },
+    { key: "legal", pattern: /\b(lawsuit|investigation|regulator|regulation|antitrust|probe|fine)\b/i,
+      text: () => "Reports mention legal or regulatory issues. Possible fines or new limits can increase costs and make future earnings less certain." },
+    { key: "geopolitics", pattern: /\b(war|drones?|iran|conflict|sanctions?|tariffs?)\b/i,
+      text: () => "Reports discuss conflict or trade tensions. These can affect shipping, costs and investor confidence, though the direct effect on this business is uncertain." },
+  ];
+  const seen = new Set(), points = [];
   for (const item of items) {
-    const theme = NEWS_THEMES.find(entry => entry.match.test(item.title));
-    if (!theme || seen.has(theme)) continue;
-    seen.add(theme);
-    points.push(`One headline reports "${item.title}". ${theme.explanation}`);
+    const event = events.find(entry => entry.pattern.test(item.title));
+    if (!event || seen.has(event.key)) continue;
+    seen.add(event.key);
+    points.push(event.text(item.title));
     if (points.length === 3) break;
   }
-  if (!points.length) return `Recent coverage includes "${items[0].title}". The headline alone does not establish how it affects the stock.`;
-  return `${points.join(" ")} These are possible effects. The headlines alone cannot confirm what moved the stock.`;
+  if (!points.length) return "The available headlines do not give a clear explanation of the price move.";
+  const movement = Number.isFinite(change) && change !== 0 ? ` The price ${change > 0 ? "rose" : "fell"} ${Math.abs(change).toFixed(2)}% from its previous close.` : "";
+  return `${points.join(" ")}${movement} These events may help explain investor interest, but the headlines cannot confirm what caused the move.`;
 }
 
 function judgeSignal(price, change, intraday, daily) {
@@ -436,18 +444,21 @@ function judgeSignal(price, change, intraday, daily) {
   const pct = (a, b) => (a / b - 1) * 100;
   const add = (label, value, threshold, weight) => {
     const points = value > threshold ? weight : value < -threshold ? -weight : 0;
-    factors.push({ label: `${label} ${Math.abs(value).toFixed(2)}% ${value >= 0 ? "higher" : "lower"}.`, points });
+    factors.push({ label: label(value), points });
   };
-  if (bars.length >= 10) add(`Price is relative to the recent 10-bar average${isDaily ? " on the daily chart" : " on the intraday chart"},`, pct(price, mean(10)), 0.15, 2);
+  const relative = (subject, reference) => value => `${subject} is ${Math.abs(value).toFixed(2)}% ${value >= 0 ? "above" : "below"} ${reference}.`;
+  if (bars.length >= 10) add(relative("The latest price", `the average of the last 10 ${isDaily ? "daily prices" : "chart prices"}`), pct(price, mean(10)), 0.15, 2);
   if (bars.length >= 30) {
-    add("The 10-bar average is relative to the 30-bar average,", pct(mean(10), mean(30)), 0.1, 2);
-    add("The latest close is relative to the close five bars earlier,", pct(bars.at(-1), bars.at(-6)), 0.25, 1);
+    add(relative("The average of the last 10 prices", "the average of the last 30"), pct(mean(10), mean(30)), 0.1, 2);
+    add(value => `The latest closing price is ${Math.abs(value).toFixed(2)}% ${value >= 0 ? "higher" : "lower"} than five ${isDaily ? "days" : "chart prices"} ago.`, pct(bars.at(-1), bars.at(-6)), 0.25, 1);
   }
-  if (Number.isFinite(change)) add("The quoted change from the previous close is", change, 0.25, 1);
+  if (Number.isFinite(change)) add(value => `The price ${value >= 0 ? "rose" : "fell"} ${Math.abs(value).toFixed(2)}% from the previous close.`, change, 0.25, 1);
   const rsi = technicals(bars, [])?.rsi;
   if (rsi != null) {
     const points = rsi >= 55 && rsi < 70 ? 1 : rsi <= 45 && rsi > 30 ? -1 : 0;
-    factors.push({ label: `Momentum RSI is ${rsi}${rsi >= 70 || rsi <= 30 ? ", an extreme reading that may reverse" : ""}.`, points });
+    factors.push({ label: rsi >= 70 || rsi <= 30 ? "Recent prices mostly moved in one direction, so a reversal is possible."
+      : rsi >= 55 ? "Recent gains have been stronger than recent losses." : rsi <= 45 ? "Recent losses have been stronger than recent gains."
+      : "Recent gains and losses have been fairly balanced.", points });
   }
   const score = factors.reduce((sum, factor) => sum + factor.points, 0);
   const active = factors.filter(factor => factor.points !== 0);
@@ -458,10 +469,10 @@ function judgeSignal(price, change, intraday, daily) {
   const supporting = active.filter(factor => Math.sign(factor.points) === Math.sign(score));
   const opposing = active.filter(factor => Math.sign(factor.points) !== Math.sign(score));
   const label = { strong_buy: "Strong Buy", buy: "Buy", hold: "Hold", sell: "Sell", strong_sell: "Strong Sell" }[action];
-  const reason = action === "hold" ? "The available signals are weak or conflict, so the model has no clear direction."
-    : `The ${isDaily ? "daily and recent price" : "available intraday price"} signals lean ${score > 0 ? "upward" : "downward"}.`;
-  const extreme = rsi != null && (rsi >= 70 || rsi <= 30) ? ` RSI is ${rsi}, an extreme reading that can precede a reversal.` : "";
-  const decisionReason = `${label} — ${reason} ${supporting.map(f => f.label).join(" ")}${opposing.length ? ` Offsetting evidence: ${opposing.map(f => f.label).join(" ")}` : ""}${extreme}${!isDaily ? " Daily history was unavailable or too short, so this call has limited confidence." : ""} News is shown separately. These are rule-based observations, not a forecast.`;
+  const reason = action === "hold" ? "Recent prices give a mixed or unclear picture."
+    : `Recent prices mostly point ${score > 0 ? "up" : "down"}.`;
+  const extreme = rsi != null && (rsi >= 70 || rsi <= 30) ? " Recent prices mostly moved in one direction, so a reversal is possible." : "";
+  const decisionReason = `${label} — ${reason} ${supporting.map(f => f.label).join(" ")}${opposing.length ? ` Pulling the other way, ${opposing.map(f => f.label).join(" ")}` : ""}${extreme}${!isDaily ? " There was not enough daily history, so this call has limited confidence." : ""} News is shown separately. This is a guide based on past prices and cannot predict the future.`;
   return { action, confidence, decisionReason, score, factors };
 }
 
@@ -484,15 +495,17 @@ export async function handleTip(request, env = process.env) {
   const negative = news.filter(h => /\b(miss|misses|fall|falls|drops|decline|loss|lawsuit|slump|cut|ban|bans|banned|restrictions|resigns|sanctions|tariffs)\b/i.test(h)).length;
   const sentiment = positive > negative ? "bullish" : negative > positive ? "bearish" : "neutral";
   const currency = String(body.currency || "USD").slice(0, 8);
-  const priceAction = change == null ? "Price change is unavailable." : `The quoted change is ${change.toFixed(2)}%.`;
-  const trend = tech?.sma10 != null ? ` The 10-bar average is ${tech.sma10}.` : "";
+  const priceAction = change == null ? "The price change is unavailable." : `The price ${change >= 0 ? "rose" : "fell"} ${Math.abs(change).toFixed(2)}% from the previous close.`;
+  const trend = tech?.sma10 != null ? ` The average of the last 10 chart prices is ${tech.sma10.toLocaleString("en-US", { maximumSignificantDigits: 8 })}.` : "";
+  const names = [symbol, company, dailyChart?.name].filter(Boolean).map(name => name.toLowerCase());
+  const relevantItems = items.filter(item => names.some(name => item.title.toLowerCase().includes(name)));
   const { action, confidence, decisionReason } = judgeSignal(body.price, change, body.closes, dailyChart?.closes);
   return Response.json({
     action, confidence, sentiment, source: "news-and-chart", entry: null, stop: null, target: null,
     take: `${symbol} is quoted at ${body.price} ${currency}. ${priceAction}${trend}`,
     decision_reason: decisionReason,
     move_reason: news.length ? `Google News headline: ${news[0]}` : "No recent Google News headlines were retrieved.",
-    price_action: `${priceAction}${trend}`, news_impact: summarizeNews(items), news_sources: items,
+    price_action: `${priceAction}${trend}`, news_impact: summarizeNews(relevantItems, change), news_sources: items,
     headlines: news, technicals: tech,
   });
 }

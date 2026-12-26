@@ -135,7 +135,7 @@ test("Kaia can signal a trend when headlines are unavailable", async () => {
       const request = new Request("http://localhost/api/kaia-tip", { method: "POST", body: JSON.stringify({ symbol: "AAPL", price, changePercent, closes: Array(30).fill(100) }) });
       const result = await (await handleTip(request, {})).json();
       assert.equal(result.action, expected);
-      assert.match(result.take, /10-bar average/);
+      assert.match(result.take, /average of the last 10 chart prices/);
     }
   } finally { fetchMock.mock.restore(); }
 });
@@ -252,4 +252,20 @@ test("Kaia gives strong calls only with sufficient daily trend evidence", async 
       assert.equal(result.sentiment_reason, undefined);
     } finally { fetchMock.mock.restore(); }
   }
+});
+
+test("News impact explains results and investment in everyday language", async () => {
+  const xml = `<rss><item><title>Nvidia reports best quarter</title></item>
+    <item><title>Nvidia announces $10 billion investment</title></item>
+    <item><title>Unrelated company misses estimates</title></item></rss>`;
+  const fetchMock = mock.method(globalThis, "fetch", async () => new Response(xml));
+  try {
+    const request = new Request("http://localhost/api/kaia-tip", { method: "POST", body: JSON.stringify({ symbol: "NVDA", price: 110, changePercent: 3, closes: Array(30).fill(100) }) });
+    const result = await (await handleTip(request, {})).json();
+    assert.match(result.news_impact, /strong results/);
+    assert.match(result.news_impact, /\$10 billion/);
+    assert.doesNotMatch(result.news_impact, /weaker results/);
+    assert.match(result.decision_reason, /latest price/);
+    assert.doesNotMatch(result.decision_reason, /RSI|SMA|momentum/i);
+  } finally { fetchMock.mock.restore(); }
 });
